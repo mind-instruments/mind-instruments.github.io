@@ -3,7 +3,8 @@ import {upgradeWorkflows} from './workflows.js';
 export const DEFAULT_INSTRUMENT='vero-afm';
 export function defaultInstrument(){return {id:DEFAULT_INSTRUMENT,name:'Vero AFM',location:'',status:'available',access:'approved',authorized_user_ids:[],manager_ids:[],rules:null,modes:[{id:'self',name:'自行操作',en:'Self-operated'},{id:'assisted',name:'委託操作',en:'Assisted service'},{id:'training',name:'教育訓練',en:'Training'}],checkout_statuses:[{id:'normal',name:'正常',en:'Normal',requires_notes:false,blocks_booking:false},{id:'issue',name:'異常但可使用',en:'Issue — usable',requires_notes:true,blocks_booking:false},{id:'stop',name:'故障／停止使用',en:'Fault — stop use',requires_notes:true,blocks_booking:true}]};}
 export function upgradeData(d){
- d.instruments||=[defaultInstrument()];d.schema_revision=17;
+ d.instruments||=[defaultInstrument()];
+ if(!d.instruments.some(i=>i.id==='pld'))d.instruments.push({...defaultInstrument(),id:'pld',name:'PLD 長膜機',access:'trained'});d.schema_revision=17;
  // Legacy account levels alone are not proof of instrument certification.
  d.certifications||=[];
  for(const i of d.instruments){i.manager_ids||=[];i.authorized_user_ids||=[];i.access||='approved';}

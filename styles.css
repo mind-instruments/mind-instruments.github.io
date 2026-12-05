@@ -32,3 +32,11 @@
 @media(max-width:700px){.my-calendar-toolbar{gap:12px}.my-calendar-toolbar .instrument-legend{width:100%}.my-calendar-toolbar .toolbar-group{flex-wrap:wrap}.my-calendar-toolbar label{flex-wrap:wrap}.my-calendar-scroll{overscroll-behavior-x:contain}}
 .directory-toolbar{margin-top:18px}.directory-toolbar select,.directory-toolbar input{border:1px solid var(--line);border-radius:8px;padding:9px 11px;background:#fff;color:var(--ink)}.directory-control{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}.directory-note{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px}.directory-table{min-width:850px}.directory-table td strong{font-weight:600}.directory-empty{text-align:center;color:var(--muted);padding:32px!important}@media(max-width:700px){.directory-toolbar .toolbar-group,.directory-toolbar .search{width:100%}.directory-toolbar select{max-width:100%}}
 .badge.blacklisted{background:#f6e3e0;color:#9b3e3e}.directory-table td:last-child .btn{margin:2px}
+
+.inventory-grid{display:grid;gap:.25rem;overflow:auto;max-height:20rem;margin:.6rem 0}
+.inventory-grid button{padding:.4rem .1rem;border:1px solid #bccdbd;border-radius:.4rem;background:white;color:#355451}
+.inventory-grid button[aria-pressed=true]{background:#245b57;color:white}
+.compact-box:not(:has(.box-photo)){display:block}
+.spec-grid{display:grid;grid-template-columns:max-content 1fr max-content 1fr;gap:.25rem .7rem;margin:.5rem 0}
+.spec-grid dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:620px){.spec-grid{grid-template-columns:max-content 1fr}}

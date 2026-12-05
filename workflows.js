@@ -1,5 +1,6 @@
+import {boxSlots,checkShape,reconcileBox} from './box-inventory.js';
 import {upgradeHandovers} from './handover.js';
-import {applyProbeModel,probeFields,visibleProbeModels} from './probe-models.js';
+import {applyProbeModel,bindProbeModel,probeFields,visibleProbeModels} from './probe-models.js';
 // Shared workflow rules. Every mutation runs on a cloned, server-owned snapshot.
 const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);};
 const clean=(s,n=2000)=>String(s??'').trim().slice(0,n);
@@ -19,19 +20,63 @@ export function applyWorkflow(d,u,action,a,now){
  const catalog=applyProbeModel(d,u,action,a,stamp);if(catalog)return catalog;
  const movement=(p,type,reason,before)=>d.stock_movements.push({id:id(),probe_id:p.id,table_id:p.table_id,instrument_id:p.instrument_id,lab_id:p.lab_id,type,reason:clean(reason),before,after:structuredClone(p),actor_id:u.id,created_at:stamp});
  const metadata=a=>{const out={};for(const k of ['vendor','batch','location','purchase_date','arrival_date'])out[k]=clean(a[k],200);for(const k of ['purchase_date','arrival_date'])need(!out[k]||/^\d{4}-\d{2}-\d{2}$/.test(out[k])&&new Date(out[k]).toISOString().slice(0,10)===out[k]);need(!out.purchase_date||!out.arrival_date||out.arrival_date>=out.purchase_date);for(const k of ['lead_days','safety_stock']){out[k]=Number(a[k]||0);need(Number.isInteger(out[k])&&out[k]>=0&&out[k]<=3650);}return out;};
- const receive=(table,quantity,price,prefix)=>{need(Number.isInteger(quantity)&&quantity>=0&&table.received_quantity+quantity<=table.ordered_quantity);need(Number.isFinite(price)&&price>=0,'invalid_price');let seq=1;for(let n=0;n<quantity;n++){const slot=slotsFor(table.rows,table.columns).find(s=>!d.probes.some(p=>p.table_id===table.id&&p.slot===s&&p.status!=='retired'));need(slot,'capacity_exceeded');let serial;do{serial=prefix+'-'+String(seq++).padStart(6,'0');}while(d.probes.some(p=>p.serial===serial));const p={id:id(),table_id:table.id,instrument_id:table.instrument_id,serial,slot,model:table.model,lab_id:table.lab_id,price,grants:[...table.default_grants],status:'available',condition:'good',holder:null};d.probes.push(p);movement(p,'receipt','',null);}table.received_quantity+=quantity;};
+ const receive=(table,quantity,price,prefix,positions)=>{need(Number.isInteger(quantity)&&quantity>=0&&table.received_quantity+quantity<=table.ordered_quantity);need(Number.isFinite(price)&&price>=0,'invalid_price');let seq=1;for(let n=0;n<quantity;n++){const slot=positions?.[n]??boxSlots(table).find(s=>!d.probes.some(p=>p.table_id===table.id&&p.slot===s&&p.status!=='retired'));need(slot,'capacity_exceeded');let serial;do{serial=prefix+'-'+String(seq++).padStart(6,'0');}while(d.probes.some(p=>p.serial===serial));const p={id:id(),table_id:table.id,instrument_id:table.instrument_id,serial,slot,model:table.model,lab_id:table.lab_id,price,grants:[...table.default_grants],status:'available',condition:'good',holder:null,...(table.price_pending&&{price_pending:true})};d.probes.push(p);movement(p,'receipt','',null);}table.received_quantity+=quantity;};
+ function resolveModel(instrument,lab){
+   if(a.new_model) {
+     need(!a.model_id);
+     return applyProbeModel(d,u,'add_probe_model',{...a.new_model,instrument_id:instrument,lab_id:lab},stamp);
+   }
+   if(!a.model_id)return null;
+   const model=visibleProbeModels(d,u).find(m=>m.id===a.model_id);
+   need(model,'forbidden');need(model.instrument_id===instrument);
+   need(a.model_revision===model.revision,'stale_request');return model;
+ }
  switch(action){
  case 'add_probe_table':{
-  let model;if(a.model_id){model=visibleProbeModels(d,u).find(m=>m.id===a.model_id);need(model,'forbidden');need(model.instrument_id===(a.instrument_id||'vero-afm'));need(a.model_revision===model.revision,'stale_request');a={...model,...a,model:model.name};}
-  need(manage(u),'forbidden');const lab=u.role==='system_admin'?a.lab_id||null:u.lab_id;need(!lab||d.labs.some(l=>l.id===lab));a={...a,instrument_id:a.instrument_id||'vero-afm'};const quantity=a.quantity,layout=layoutFor(a.ordered_quantity??quantity),rows=a.rows??layout.rows,columns=a.columns??layout.columns;
-  need(Number.isInteger(quantity)&&quantity>=0&&quantity<=520&&Number.isInteger(rows)&&rows>=1&&rows<=26&&Number.isInteger(columns)&&columns>=1&&columns<=20);need(rows*columns>=quantity,'capacity_exceeded');need(clean(a.name,100)&&clean(a.model,100)&&/^[A-Za-z0-9_-]{1,30}$/.test(a.prefix));need(d.instruments.some(i=>i.id===a.instrument_id),'instrument_not_found');
-  const ordered=a.ordered_quantity??quantity;need(Number.isInteger(ordered)&&ordered>=quantity&&ordered<=rows*columns);
-  const t={id:id(),name:clean(a.name,100),model:clean(a.model,100),...(model?{model_id:model.id,model_revision:model.revision}:{}),...probeFields(a),...probeFields(a,['supplier_phone']),prefix:a.prefix,instrument_id:a.instrument_id,lab_id:lab,rows,columns,status:'draft',revision:1,ordered_quantity:ordered,received_quantity:0,default_grants:[],created_by:u.id,created_at:stamp,...metadata(a)};d.probe_tables.push(t);receive(t,quantity,a.price,a.prefix);return t;
+  need(manage(u),'forbidden');
+  const lab=u.role==='system_admin'?a.lab_id||null:u.lab_id;
+  need(!lab||d.labs.some(l=>l.id===lab));
+  const instrument=a.instrument_id||'vero-afm';
+  need(d.instruments.some(i=>i.id===instrument),'instrument_not_found');
+  const quantity=a.quantity, layout=layoutFor(a.capacity??a.ordered_quantity??quantity);
+  const rows=a.rows??layout.rows, columns=a.columns??layout.columns, capacity=a.capacity??rows*columns;
+  checkShape(rows,columns,capacity);
+  const ordered=a.ordered_quantity??quantity;
+  need(Number.isInteger(quantity)&&quantity>=0&&capacity>=quantity,'capacity_exceeded');
+  need(Number.isInteger(ordered)&&ordered>=quantity&&ordered<=capacity);
+  const prefix=a.prefix||'TIP', price=a.price??0;
+  need(clean(a.name,100)&&/^[A-Za-z0-9_-]{1,30}$/.test(prefix));
+  const model=resolveModel(instrument,lab);
+  const draft=a.draft===true;
+  const t={id:id(),name:clean(a.name,100),model:clean(a.model,100),prefix,instrument_id:instrument,lab_id:lab,
+    rows,columns,capacity,unit_price:a.price??null,price_pending:a.price==null,status:draft?'draft':'published',...(!draft&&{published_at:stamp}),revision:1,
+    ordered_quantity:ordered,received_quantity:0,default_grants:[],created_by:u.id,created_at:stamp,
+    ...probeFields(a),...metadata({...model,...a}),...probeFields({...model,...a},['supplier_phone'])};
+  if(model)bindProbeModel(d,t,model);
+  const positions=a.occupied_slots;
+  if(positions!==undefined)need(Array.isArray(positions)&&positions.length===quantity&&new Set(positions).size===quantity&&positions.every(s=>boxSlots(t).includes(s)));
+  d.probe_tables.push(t);receive(t,quantity,price,prefix,positions);return t;
  }
  case 'edit_probe_table':case 'publish_probe_table':case 'receive_probe_table':case 'table_permissions':{
   const t=find(d.probe_tables,a.id);need(owns(u,t.lab_id),'forbidden');need(a.revision===t.revision,'stale_request');
-  if(action==='edit_probe_table'){need(clean(a.name,100));Object.assign(t,{name:clean(a.name,100),...metadata(a),...probeFields({...t,...a}),...probeFields({...t,...a},['supplier_phone'])});}
-  if(action==='publish_probe_table'){need(t.received_quantity>0,'empty_sheet');need(t.photo_id&&d.assets.some(x=>x.id===t.photo_id&&x.table_id===t.id),'photo_required');need(t.purchase_date&&t.arrival_date&&t.vendor&&t.batch,'procurement_required');t.status='published';t.published_at=stamp;}
+  if(action==='edit_probe_table'){
+    need(clean(a.name,100));
+    if(a.price!==undefined){
+      need(Number.isFinite(a.price)&&a.price>=0,'invalid_price');
+      for(const p of d.probes.filter(p=>p.table_id===t.id&&p.price_pending)){p.price=a.price;delete p.price_pending;}
+      t.price_pending=false;
+    }
+    if(a.capacity!==undefined)reconcileBox(d,t,a,receive,movement);
+    const updated={...t,...a};
+    Object.assign(t,{name:clean(a.name,100),...metadata(updated),...probeFields(updated,['supplier_phone'])});
+    if(a.model_id||a.new_model)bindProbeModel(d,t,resolveModel(t.instrument_id,t.lab_id));
+    else if(!t.model_id || a.model_id==='') {
+      if(a.model_id===''){delete t.model_id;delete t.model_revision;}
+      Object.assign(t,probeFields(updated));
+    }
+    if(a.price!==undefined){need(Number.isFinite(a.price)&&a.price>=0,'invalid_price');t.unit_price=a.price;}
+  }
+  if(action==='publish_probe_table'){t.status='published';t.published_at??=stamp;}
   if(action==='receive_probe_table')receive(t,a.quantity,a.price,t.prefix||'ITEM');
   if(action==='table_permissions'){need(Array.isArray(a.user_ids));for(const member of a.user_ids)need(find(d.users,member).lab_id===t.lab_id,'wrong_lab');t.default_grants=[...new Set(a.user_ids)];for(const p of d.probes.filter(p=>p.table_id===t.id&&p.lab_id===t.lab_id&&(!a.probe_ids||a.probe_ids.includes(p.id))))p.grants=[...t.default_grants];}
   t.revision++;return t;
@@ -39,7 +84,7 @@ export function applyWorkflow(d,u,action,a,now){
  case 'stock_adjustment':{
   const p=find(d.probes,a.id);need(owns(u,p.lab_id),'forbidden');need(clean(a.reason),'reason_required');need(p.status!=='in_use','probe_unavailable');const before=structuredClone(p);
   if(a.kind==='lost'){need(p.status!=='retired');p.status='retired';p.condition='damaged';}
-  else if(a.kind==='transfer'){for(const usage of d.usages.filter(x=>x.probe_id===p.id)){usage.lab_id??=p.lab_id;usage.instrument_id??=p.instrument_id;usage.model??=p.model;}const t=find(d.probe_tables,a.table_id);need(owns(u,t.lab_id),'forbidden');need(t.instrument_id===p.instrument_id&&t.model===p.model);need(slotsFor(t.rows,t.columns).includes(a.slot));need(!d.probes.some(x=>x.id!==p.id&&x.table_id===t.id&&x.slot===a.slot&&x.status!=='retired'),'duplicate_probe');Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:[...t.default_grants]});}
+  else if(a.kind==='transfer'){for(const usage of d.usages.filter(x=>x.probe_id===p.id)){usage.lab_id??=p.lab_id;usage.instrument_id??=p.instrument_id;usage.model??=p.model;}const t=find(d.probe_tables,a.table_id);need(owns(u,t.lab_id),'forbidden');need(t.instrument_id===p.instrument_id&&t.model===p.model);need(boxSlots(t).includes(a.slot));need(!d.probes.some(x=>x.id!==p.id&&x.table_id===t.id&&x.slot===a.slot&&x.status!=='retired'),'duplicate_probe');Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:[...t.default_grants]});}
   else need(false);movement(p,a.kind,a.reason,before);return p;
  }
  case 'correct_probe':{
