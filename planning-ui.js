@@ -29,7 +29,12 @@ export function createPlanningUI(context){
  async function action(action,id){const x=c(),{d,t,me,button,field,modal,run,esc,options,api,refresh,toast}=x;
   if(action==='plan-open'){x.state.page='planning';x.state.planningTab='requests';x.render();return true;}
   if(action==='plan-tab'){x.state.planningTab=id;x.render();return true;}
-  if(action==='book-selection'){const slots=selectionGroups([...x.state.selected]);modal(t('新增預約','New booking'),`<div class="selection-review">${slots.map(s=>`<p>${esc(x.range(s))}</p>`).join('')}</div>`+bookingFields(x.state.instrument),async f=>previewSubmit('selection',{...bookArgs(f,x.state.instrument),slots}));return true;}
+  if(action==='book-selection'){
+   const instrument=x.state.instrument,slots=selectionGroups([...x.state.selected]);
+   modal(t('新增預約','New booking'),`<div class="selection-review">${slots.map(s=>`<p>${esc(x.range(s))}</p>`).join('')}</div>`+bookingFields(instrument),
+    f=>previewSubmit('selection',{...bookArgs(f,instrument),slots}));
+   return true;
+  }
   if(action==='plan-recheck'){if(!x.state.selected.size){toast(t('請先選取時段','Select time slots first'));return true;}const args={instrument_id:x.state.instrument,slots:[...x.state.selected].map(n=>({start:new Date(n).toISOString(),end:new Date(n+3600000).toISOString()}))};const p=await api.request('planning/preview',{kind:'recheck',args});modal(t('重新檢查選取','Recheck selected slots'),p.rows.map(r=>`<p>${esc(x.range(r))} · ${r.error?esc(x.err(Error(r.error))):t('可保留','Available')}</p>`).join(''),()=>{x.state.selected=new Set(p.rows.filter(r=>r.status==='ready').map(r=>Date.parse(r.start)));x.render();});return true;}
   if(['plan-series','plan-import','plan-waitlist'].includes(action)){
    const target=action==='plan-waitlist'&&id?d.bookings.find(b=>b.id===id)?.instrument_id:null;

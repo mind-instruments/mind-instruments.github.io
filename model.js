@@ -8,7 +8,7 @@ import {applyPlanning,previewPlanning,reconcilePlanning} from './planning-action
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
 import {applyWorkflow, slotsFor} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
@@ -44,6 +44,7 @@ export function rulesFor(d, user, instrumentId=DEFAULT_INSTRUMENT) {
 function validateUse(d,user,start,end,now,instrumentId,extension=false){
   need(active(user,now)&&(manager(user)||user.can_book),'inactive');
   const i=instrumentFor(d,instrumentId);need(i,'instrument_not_found');need(i.status==='available','instrument_unavailable');need(instrumentAccess(user,i,d),'instrument_access');
+  need(currentBookingCertification(d,user.id,instrumentId,now),'certification_expired');
   const s=+new Date(start),e=+new Date(end),r=rulesFor(d,user,instrumentId),exception=dateException(d,instrumentId,start);
   {
     if (!extension) need(e - s <= r.max_hours * HOUR, 'max_hours');

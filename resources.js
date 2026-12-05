@@ -22,14 +22,17 @@ export const certificationFor=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>d.cert
 export const qualification=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>certificationFor(d,userId,instrumentId)?.level||'none';
 export const bookingMethod=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>({assisted:'assisted',basic:'self',advanced:'self'})[qualification(d,userId,instrumentId)]||null;
 export function instrumentAccess(u,i,d){return !!u&&!!i&&!!bookingMethod(d,u.id,i.id);}
+export function currentBookingCertification(d,userId,instrumentId,now){
+ const cert=certificationFor(d,userId,instrumentId);
+ if(!certificationValid(cert,now)||!['assisted','basic','advanced'].includes(cert.level))return null;
+ return instrumentId==='pld'&&cert.level==='assisted'?null:cert;
+}
 export function selectableInstruments(d,user,management=false,now=Date.now()){
  if(!enabled(user,now)||user.blacklisted_at)return [];
  return d.instruments.filter(instrument=>{
   if(management&&instrumentAdmin(user,instrument))return true;
   if(user.role==='user'&&!user.can_book)return false;
-  const cert=certificationFor(d,user.id,instrument.id);
-  if(!certificationValid(cert,now)||!bookingMethod(d,user.id,instrument.id))return false;
-  return instrument.id!=='pld'||cert.level!=='assisted';
+  return !!currentBookingCertification(d,user.id,instrument.id,now);
  });
 }
 export function configureInstrument(d,u,a,existing){

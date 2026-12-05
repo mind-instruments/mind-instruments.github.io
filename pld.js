@@ -1,5 +1,6 @@
 import {certificationValid,notice,validatePlanningSlot,bookingExtras} from './planning-core.js';
 import {priced} from './pricing.js';
+import {currentBookingCertification} from './resources.js';
 
 export const PLD='pld';
 const DAY=86400000,HOUR=3600000,groups=['博士生','碩士生','專題生'];
@@ -24,8 +25,8 @@ const count=(w,id)=>Object.values(w.assignments).filter(x=>x===id).length;
 const limit=(w,id)=>w.roster.find(r=>r.user_id===id)?.limit??0;
 const availableUser=(d,u,now)=>u?.status==='approved'&&!u.blacklisted_at&&(!u.suspended_until||Date.parse(u.suspended_until)<=now)&&(u.role!=='user'||u.can_book);
 function eligible(d,id,s,now){
- const u=d.users.find(u=>u.id===id),cert=d.certifications.find(c=>c.user_id===id&&c.instrument_id===PLD);
- return availableUser(d,u,now)&&['advanced','basic'].includes(cert?.level)&&certificationValid(cert,s.start,stamp(Date.parse(s.end)-1))&&d.instruments.find(i=>i.id===PLD)?.status==='available';
+ const u=d.users.find(u=>u.id===id),cert=currentBookingCertification(d,id,PLD,now);
+ return availableUser(d,u,now)&&certificationValid(cert,s.start,stamp(Date.parse(s.end)-1))&&d.instruments.find(i=>i.id===PLD)?.status==='available';
 }
 function rotatedRoster(d,id){
  const last=(d.pld_weeks||[]).filter(w=>w.id<id).sort((a,b)=>b.id.localeCompare(a.id))[0];
@@ -39,7 +40,7 @@ function newWeek(d,id){
 export function pldSnapshot(d,u,now=Date.now()){
  if(!availableUser(d,u,now))return {weeks:[],people:[]};
  const admin=manager(d,u);
- return {manager:admin,people:admin?d.users.filter(v=>availableUser(d,v,now)&&d.certifications.some(c=>c.instrument_id===PLD&&c.user_id===v.id&&['basic','advanced'].includes(c.level))).map(({id,name})=>({id,name})):[],
+ return {manager:admin,personalEligible:!!currentBookingCertification(d,u.id,PLD,now),people:admin?d.users.filter(v=>availableUser(d,v,now)&&currentBookingCertification(d,v.id,PLD,now)).map(({id,name})=>({id,name})):[],
   weeks:(d.pld_weeks||[]).map(w=>admin?structuredClone(w):{
    id:w.id,revision:w.revision,phase:w.phase,deadline:w.deadline,nights:w.nights,roster:w.roster.filter(r=>r.user_id===u.id),preferences:{[u.id]:w.preferences[u.id]},
    assignments:Object.fromEntries(Object.entries(w.assignments).filter(([k,v])=>w.phase==='published'||v===u.id&&w.locked.includes(k)).map(([k,v])=>[k,v===u.id?v:'occupied'])),
@@ -105,6 +106,7 @@ export function pldCommand(d,u,action,a,now,ctx){
   if(!published)w.phase='open';
   Object.assign(w,{roster,nights:[...new Set(a.nights)],deadline:stamp(Date.parse(a.deadline)),offer_minutes:a.offer_minutes});
  }else if(action==='pld_preferences'){
+  need(availableUser(d,u,now)&&currentBookingCertification(d,u.id,PLD,now),'instrument_access');
   need(!published&&localDay(now)===id&&now<Date.parse(w.deadline),'pld_closed');
   need(limit(w,u.id)>0,'instrument_access');need(Number.isInteger(a.total)&&a.total>=0&&a.total<=21&&Array.isArray(a.ranks)&&new Set(a.ranks).size===a.ranks.length&&a.ranks.length<=21);
   need(a.ranks.every(k=>open(w,slot(k))&&eligible(d,u.id,slot(k),now)),'instrument_access');

@@ -9,7 +9,7 @@ export function pldScreen(c){
  const actions=(manager?button(t('每週設定','Week settings'),'pld-setup'):'')+
    (w&&manager?button(t('人工調整','Adjust assignments'),'pld-assign'):'')+
    (w&&manager&&w.phase!=='published'?button(t('試排志願','Preview allocation'),'pld-preview')+(w.phase==='preview'&&pastDeadline?button(t('公布本週結果','Publish results'),'pld-publish'):''):'')+
-   (accepting&&w.roster.some(r=>r.user_id===d.me.id&&r.limit>0)?button(t('填寫／修改志願','Rank preferences'),'pld-pref'):'');
+   (accepting&&view.personalEligible!==false&&w.roster.some(r=>r.user_id===d.me.id&&r.limit>0)?button(t('填寫／修改志願','Rank preferences'),'pld-pref'):'');
  let html=head(t('PLD 每週預約','PLD weekly booking'),'')+instrumentBar()+
   `<div class="toolbar">${button('←','pld-prev')}${esc(id)} ${t('週一分配','Monday allocation')}${button('→','pld-next')}</div>`;
  if(w){
