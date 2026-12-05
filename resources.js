@@ -1,4 +1,4 @@
-import {upgradePlanning} from './planning-core.js';
+import {upgradePlanning,certificationValid,enabled} from './planning-core.js';
 import {upgradeWorkflows} from './workflows.js';
 export const DEFAULT_INSTRUMENT='vero-afm';
 export function defaultInstrument(){return {id:DEFAULT_INSTRUMENT,name:'Vero AFM',location:'',status:'available',access:'approved',authorized_user_ids:[],manager_ids:[],rules:null,modes:[{id:'self',name:'自行操作',en:'Self-operated'},{id:'assisted',name:'委託操作',en:'Assisted service'},{id:'training',name:'教育訓練',en:'Training'}],checkout_statuses:[{id:'normal',name:'正常',en:'Normal',requires_notes:false,blocks_booking:false},{id:'issue',name:'異常但可使用',en:'Issue — usable',requires_notes:true,blocks_booking:false},{id:'stop',name:'故障／停止使用',en:'Fault — stop use',requires_notes:true,blocks_booking:true}]};}
@@ -22,6 +22,16 @@ export const certificationFor=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>d.cert
 export const qualification=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>certificationFor(d,userId,instrumentId)?.level||'none';
 export const bookingMethod=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>({assisted:'assisted',basic:'self',advanced:'self'})[qualification(d,userId,instrumentId)]||null;
 export function instrumentAccess(u,i,d){return !!u&&!!i&&!!bookingMethod(d,u.id,i.id);}
+export function selectableInstruments(d,user,management=false,now=Date.now()){
+ if(!enabled(user,now)||user.blacklisted_at)return [];
+ return d.instruments.filter(instrument=>{
+  if(management&&instrumentAdmin(user,instrument))return true;
+  if(user.role==='user'&&!user.can_book)return false;
+  const cert=certificationFor(d,user.id,instrument.id);
+  if(!certificationValid(cert,now)||!bookingMethod(d,user.id,instrument.id))return false;
+  return instrument.id!=='pld'||cert.level!=='assisted';
+ });
+}
 export function configureInstrument(d,u,a,existing){
  const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);},trim=x=>String(x??'').trim();
  need(existing?instrumentAdmin(u,existing):u.role==='system_admin','forbidden');

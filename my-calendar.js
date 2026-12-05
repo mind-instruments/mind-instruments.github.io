@@ -1,3 +1,4 @@
+import {selectableInstruments} from './resources.js';
 const DAY=86400000,OFFSET=8*3600000;
 export const taipeiDay=value=>new Date(+new Date(value)+OFFSET).toISOString().slice(0,10);
 export const instrumentColor=id=>{let hash=0;for(const c of String(id||'vero-afm'))hash=(hash*31+c.charCodeAt(0))>>>0;return ['#356f68','#8b5b88','#ad6a37','#386c9f','#727c32','#a34d5d'][hash%6];};
@@ -16,8 +17,8 @@ export function createMyCalendar(context){
   state.homeMonth||=taipeiDay(Date.now()).slice(0,7);state.homeMode||='calendar';
   const all=personalEvents(d,me().id,{closed:true});
   const ids=new Set(all.map(b=>b.instrument_id||'vero-afm'));
-  const instruments=d.instruments.filter(i=>ids.has(i.id));
-  if(state.homeInstrument&&!ids.has(state.homeInstrument))state.homeInstrument='';
+  const instruments=selectableInstruments(d,me()).filter(i=>ids.has(i.id));
+  if(state.homeInstrument&&!instruments.some(i=>i.id===state.homeInstrument))state.homeInstrument='';
   const events=personalEvents(d,me().id,{instrument:state.homeInstrument,closed:state.homeClosed});
   const toolbar=`<div class="my-calendar-toolbar"><div class="segmented" aria-label="${t('顯示方式','View')}">${button(t('日曆','Calendar'),'my-view','calendar',state.homeMode==='calendar'?'small':'secondary small',`aria-pressed="${state.homeMode==='calendar'}"`)}${button(t('清單','List'),'my-view','list',state.homeMode==='list'?'small':'secondary small',`aria-pressed="${state.homeMode==='list'}"`)}</div><label>${t('儀器','Instrument')} <select id="my-instrument">${options([['',t('全部儀器','All instruments')],...instruments.map(i=>[i.id,i.name])],state.homeInstrument||'')}</select></label><label class="check-row"><input id="my-closed" type="checkbox" ${state.homeClosed?'checked':''}>${t('顯示取消、未核准、到期與釋放','Include cancelled, declined, expired and released')}</label></div>`;
   const title=t('我的預約與簽到','My sessions & attendance');
