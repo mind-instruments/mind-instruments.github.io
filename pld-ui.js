@@ -62,8 +62,11 @@ export async function pldAction(c,action,key){
   modal(action==='pld-preview'?t('依志願重新試排','Preview ranked preferences'):t('公布本週結果','Publish this week'),esc(id),()=>submit(action==='pld-preview'?'pld_preview':'pld_publish'));
  }else if(action==='pld-slot'){
   const owner=w.assignments[key],wait=w.wait.find(x=>x.slot===key&&x.user_id===d.me.id&&['offered','waiting'].includes(x.status));
-  const choices=owner===d.me.id?[['pld_release',t('釋出此格','Release block')]]:wait?.status==='offered'?[['pld_claim',t('接受候補','Accept offer')],['pld_decline',t('婉拒','Decline')]]:owner?wait?[]:[['pld_wait',t('登記候補','Join waitlist')]]:[['pld_claim',t('預約此格','Book block')]];
-  modal(label(slots.find(s=>s.key===key)),choices.length?field(t('操作','Action'),`<select name="op">${options(choices,choices[0][0])}</select>`):t('已登記候補','On waiting list'),choices.length?f=>submit(f.get('op'),{slot:key}):undefined);
+  const held=w.held?.includes(key)||w.wait.some(x=>x.slot===key&&x.status==='offered');
+  const offer=wait?.status==='offered'?wait:null;
+  const choices=owner===d.me.id?[['pld_release',t('釋出此格','Release block')]]:offer?[['pld_claim',t('接受候補','Accept offer')],['pld_decline',t('婉拒','Decline')]]:owner?wait?[]:[['pld_wait',t('登記候補','Join waitlist')]]:held?[]:[['pld_claim',t('預約此格','Book block')]];
+  const info=held?t('此格保留給收到邀請的候補者。','This block is reserved for the invited person.'):t('已登記候補','On waiting list');
+  modal(label(slots.find(s=>s.key===key)),choices.length?field(t('操作','Action'),`<select name="op">${options(choices,choices[0][0])}</select>`):info,choices.length?f=>submit(f.get('op'),offer?{slot:key,offer_id:offer.id}:{slot:key}):undefined);
  }
  return true;
 }

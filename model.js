@@ -1,4 +1,4 @@
-import {PLD,pldCommand,pldSnapshot,reconcilePld} from './pld.js';
+import {PLD,pldCommand,pldSnapshot,reconcilePld,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
@@ -128,6 +128,9 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   if(action.startsWith('pld_'))return {data:d,result:pldCommand(d,u,action,a,now,{rulesFor,queueCalendar,calendarMode})};
   const planningContext={command,validateSlot,queueCalendar,calendarMode};
   const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode})||applyWorkflow(d,u,action,a,now);
+  if(action==='certification_validity'&&workflow?.after?.instrument_id===PLD){
+    updateCertifiedOffers(source,d,new Set([workflow.user_id]),now);
+  }
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
     case 'create_bookings': {
@@ -201,6 +204,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         d.audit.unshift({id:uid(),action:'set_certifications',instrument_id:next.instrument_id,entity_id:next.id,actor_id:u.id,user_id:target.id,lab_id:target.lab_id,created_at:stamp,detail:{before:source.certifications?.find(c=>c.id===next.id)||null,after:{...next}}});
         results.push({...next});
       }
+      updateCertifiedOffers(source,d,new Set(results.filter(c=>c.instrument_id===PLD).map(c=>c.user_id)),now);
       return {data:d,result:results};
     }
     case 'save_instrument': {

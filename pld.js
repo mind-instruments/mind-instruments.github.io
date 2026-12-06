@@ -51,6 +51,25 @@ function canSchedule(d,w,id,s,now){
  if(!eligible(d,id,s,now)||Date.parse(s.start)<=now)return false;
  try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,undefined,PLD,{skipApproval:true});return !d.bookings.some(b=>b.instrument_id===PLD&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
 }
+// A renewal must not revive an invitation that lapsed before the next scheduler run.
+export function updateCertifiedOffers(previous,d,users,now){
+ if(!users.size)return;
+ let expired=false;
+ for(const w of d.pld_weeks||[]){
+  if(w.phase!=='published')continue;
+  const offers=w.wait.filter(x=>x.status==='offered'&&users.has(x.user_id));
+  if(!offers.length)continue;
+  const slots=weekSlots(w.id);
+  let changed=false;
+  for(const offer of offers){
+   const s=slots.find(s=>s.key===offer.slot);
+   if(s&&Date.parse(offer.expires_at)>now&&eligible(previous,offer.user_id,s,now)&&eligible(d,offer.user_id,s,now))continue;
+   offer.status='expired';changed=true;
+  }
+  if(changed){w.revision++;expired=true;}
+ }
+ if(expired)reconcilePld(d,now);
+}
 export function reconcilePld(d,now){
  const monday=weekMonday(now);
  if(d.pld_weeks?.length && !d.pld_weeks.some(w=>w.id===monday)){
@@ -92,6 +111,11 @@ export function pldCommand(d,u,action,a,now,ctx){
  d.pld_weeks??=[];let w=d.pld_weeks.find(x=>x.id===id);
  const admin=manager(d,u),slots=weekSlots(id),slot=k=>{const s=slots.find(s=>s.key===k);need(s);return s;};
  if(!w){need(action==='pld_setup'&&admin,'forbidden');w=newWeek(d,id);d.pld_weeks.push(w);}
+ const respondingToOffer=action==='pld_claim'||action==='pld_decline';
+ if(respondingToOffer&&a.offer_id!==undefined){
+  const invitation=w.wait.find(x=>x.id===a.offer_id&&x.slot===a.slot&&x.user_id===u.id);
+  need(invitation?.status==='offered'&&Date.parse(invitation.expires_at)>now,'pld_offer_inactive');
+ }
  need(w.revision===a.revision,'stale_request');
  const before={...w.assignments},published=w.phase==='published',key=a.slot,s=key!==undefined?slot(key):null;
  if(['pld_setup','pld_preview','pld_publish','pld_assign'].includes(action))need(admin,'forbidden');

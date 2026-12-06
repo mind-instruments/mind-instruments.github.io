@@ -14,6 +14,7 @@ export const errors = {
  pld_closed:['目前不在此操作的開放期間。','This action is outside its open period.'],
  pld_limit:['已達本週格數上限。','Weekly limit reached.'],
  pld_held:['此格已分配或保留給候補者。','This slot is assigned or held.'],
+ pld_offer_inactive:['這份候補邀請已失效。請重新整理 PLD 週曆，查看目前可預約的時段。','This offer is no longer active. Refresh the PLD calendar to see available blocks.'],
  pld_rank:['每個志願順位只能使用一次。','Use each rank only once.'],
  pld_conflict:['時段衝突或資格已變更，請核對後重新試排。','A booking conflict or eligibility change requires review.'],
  confirm_removals:['請勾選確認要移除的探針位置。','Confirm the listed positions before removing probes.'],
