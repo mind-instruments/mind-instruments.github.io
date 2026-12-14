@@ -65,7 +65,7 @@ function resetIdentityView(){historyUI.reset();d=null;state.manage=false;state.p
 api.onSessionChange=phase=>{clearPhotos();resetIdentityView();if(phase==='changed')(api.info?refresh():api.init().then(refresh)).catch(e=>toast(err(e)));};
 function pendingPanel(){const p=api.pending();if(!p)return '';let action;try{action=JSON.parse(p.encoded).action;}catch{}return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(label(action||''))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
 api.onPendingChange=()=>{const box=$('#pending-operation');if(box)box.innerHTML=pendingPanel();};
-async function refresh(){try{const next=await api.snapshot();if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);d=next;render();document.querySelectorAll('.calendar-wrap,.table-scroll').forEach((el,i)=>{if(scroll[i]){el.scrollLeft=scroll[i][0];el.scrollTop=scroll[i][1];}});}catch(e){if(e.message==='session_changed')return;if(['login_required','password_change_required'].includes(e.message)){d=null;state.auth=e.message==='password_change_required'?'change-password':'login';if(state.auth==='change-password'){const auth=await api.request('auth-state');api.sessionContext=auth.sessionContext||null;}await api.init();$('#dialog').close();$('#dialog').innerHTML='';renderAuth();}else throw e;}}
+async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);d=next;render();document.querySelectorAll('.calendar-wrap,.table-scroll').forEach((el,i)=>{if(scroll[i]){el.scrollLeft=scroll[i][0];el.scrollTop=scroll[i][1];}});}catch(e){if(e.message==='session_changed')return;if(['login_required','password_change_required'].includes(e.message)){d=null;state.auth=e.message==='password_change_required'?'change-password':'login';if(state.auth==='change-password'){const auth=await api.request('auth-state');api.sessionContext=auth.sessionContext||null;}if(!api.info)await api.init();$('#dialog').close();$('#dialog').innerHTML='';renderAuth();}else throw e;}}
 async function run(action,args){const result=await api.mutate(action,args);toast(label(action));return result;}
 function modal(title,body,onSubmit){const dialog=$('#dialog');dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
  btn.textContent=t('正在更新…','Updating…');
@@ -278,5 +278,26 @@ async function handle(action,id,el,event){
 
 }
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-action]');if(!el||busy||el.disabled)return;try{await handle(el.dataset.action,el.dataset.id,el,e);}catch(e){const errorBox=$('#dialog[open] .form-error');if(errorBox)errorBox.textContent=err(e);else toast(err(e));}});
-try{await api.init();await refresh();const outcome=new URLSearchParams(location.hash.slice(1)).get('google');if(outcome){history.replaceState(null,'',location.pathname);if(d){state.page='account';render();}toast(outcome==='connected'?t('Google 授權已完成，正在準備同步。','Google authorized. Preparing synchronization.'):outcome==='sender_connected'?t('寄件帳號已授權。','Mail sender authorized.'):err(Error(outcome)));}}catch(e){$('#app').innerHTML=`<div class="state-error"><h1>Vero AFM</h1><p>${esc(err(e))}</p>${button(t('重新連線','Reconnect'),'reconnect')}</div>`;}
-setInterval(()=>{if(d&&!state.certDraft.size&&!busy&&!state.drag&&!$('#dialog').open&&document.visibilityState==='visible'&&!['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName))refresh().catch(e=>toast(err(e)));},10000);
+try{await api.init();if(api.external&&!api.token)renderAuth();else await refresh();const outcome=new URLSearchParams(location.hash.slice(1)).get('google');if(outcome){history.replaceState(null,'',location.pathname);if(d){state.page='account';render();}toast(outcome==='connected'?t('Google 授權已完成，正在準備同步。','Google authorized. Preparing synchronization.'):outcome==='sender_connected'?t('寄件帳號已授權。','Mail sender authorized.'):err(Error(outcome)));}}catch(e){$('#app').innerHTML=`<div class="state-error"><h1>Vero AFM</h1><p>${esc(err(e))}</p>${button(t('重新連線','Reconnect'),'reconnect')}</div>`;}
+let checking=false,lastShared=null;
+api.channel?.addEventListener?.('message',event=>{
+ const msg=event.data;
+ if(msg?.type==='checked'&&msg.context===api.sessionContext)lastShared={...msg,at:Date.now()};
+});
+async function checkChanges(force=false){
+ if(checking||!d||state.certDraft.size||busy||state.drag||$('#dialog').open||document.visibilityState!=='visible')return;
+ if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))return;
+ const before=api.saved?.sync;
+ const context=api.sessionContext;
+ if(!force&&before&&Date.now()<before.until&&lastShared?.context===context&&lastShared.version===before.version&&Date.now()-lastShared.at<9000&&state.page!=='account'){
+  if(state.renderMinute!==Math.floor(Date.now()/60000))render();
+  return;
+ }
+ checking=true;
+ try{
+  await refresh();
+  if(api.saved&&api.sessionContext===context)api.channel?.postMessage({type:'checked',context,version:api.saved.sync.version});
+ }catch(e){toast(err(e));}finally{checking=false;}
+}
+setInterval(()=>checkChanges(),10000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkChanges(true);});
