@@ -71,7 +71,11 @@ textInput.oninput=()=>{textInput.setCustomValidity('');error.textContent='';};re
   if(action==='plan-attendance'){const [sid,user_id,status]=id.split('|');await run('training_attendance',{id:sid,user_id,status});await refresh();return true;}
   if(action==='plan-resolve-dispute'){const q=d.cost_disputes.find(q=>q.id===id),row=d.cost_rows.find(r=>r.id===q.booking_id);modal(t('處理費用爭議','Review cost dispute'),`<p>${esc(q.reason)}</p><p>${t('原估算／目前估算','Original / current estimate')} ${x.money(row?.base)} / ${x.money(row?.total)}</p>`+field(t('決定','Decision'),choice('decision',[['approve',t('核准調整','Approve adjustment')],['reject',t('不予調整','Decline adjustment')]],'approve'))+field(t('調整金額（減免填負數）','Adjustment (negative for credit)'),input('amount',0,'number','step="0.01" required'))+reason(),f=>run('resolve_cost_dispute',{id,decision:val(f,'decision'),amount:num(f,'amount'),reason:val(f,'reason')}));return true;}
   if(action==='plan-archive'){modal(t('建立年度封存','Create annual archive'),field(t('實驗室','Lab'),choice('lab_id',d.labs.filter(l=>x.system(me())||l.id===me().lab_id).map(l=>[l.id,l.name]),me().lab_id))+field(t('年度','Year'),input('year',new Date().getFullYear(),'number',`min="2000" max="${new Date().getFullYear()}" required`)),f=>run('create_archive',{lab_id:val(f,'lab_id'),year:num(f,'year')}));return true;}
-  if(action==='plan-download-archive'||action==='plan-download-csv'){const csv=action==='plan-download-csv',response=await fetch('./api/archive/'+encodeURIComponent(id)+(csv?'?format=csv':''),{credentials:'same-origin'});await downloadResponse(response,'CNMM-archive-'+id+(csv?'.csv':'.json'));return true;}
+  if(action==='plan-download-archive'||action==='plan-download-csv'){
+   const csv=action==='plan-download-csv',path='archive/'+encodeURIComponent(id)+(csv?'?format=csv':'');
+   const response=x.api.resource?await x.api.resource(path):await fetch('./api/'+path,{credentials:'same-origin'});
+   await downloadResponse(response,'CNMM-archive-'+id+(csv?'.csv':'.json'));return true;
+  }
   return false;
  }
  return {view,action,notices,bookingTools};
