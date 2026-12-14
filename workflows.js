@@ -15,7 +15,7 @@ export function upgradeWorkflows(d){
  for(const t of d.probe_tables||[]){t.status||='published';t.revision||=1;t.ordered_quantity??=d.probes.filter(p=>p.table_id===t.id).length;t.received_quantity??=d.probes.filter(p=>p.table_id===t.id).length;t.default_grants||=[];}
  return upgradeHandovers(d);
 }
-export function applyWorkflow(d,u,action,a,now){
+export function applyWorkflow(d,u,action,a,now,listedForBox){
  const stamp=new Date(now).toISOString(),id=()=>crypto.randomUUID();
  const catalog=applyProbeModel(d,u,action,a,stamp);if(catalog)return catalog;
  const movement=(p,type,reason,before)=>d.stock_movements.push({id:id(),probe_id:p.id,table_id:p.table_id,instrument_id:p.instrument_id,lab_id:p.lab_id,type,reason:clean(reason),before,after:structuredClone(p),actor_id:u.id,created_at:stamp});
@@ -78,7 +78,20 @@ export function applyWorkflow(d,u,action,a,now){
   }
   if(action==='publish_probe_table'){t.status='published';t.published_at??=stamp;}
   if(action==='receive_probe_table')receive(t,a.quantity,a.price,t.prefix||'ITEM');
-  if(action==='table_permissions'){need(Array.isArray(a.user_ids));for(const member of a.user_ids)need(find(d.users,member).lab_id===t.lab_id,'wrong_lab');t.default_grants=[...new Set(a.user_ids)];for(const p of d.probes.filter(p=>p.table_id===t.id&&p.lab_id===t.lab_id&&(!a.probe_ids||a.probe_ids.includes(p.id))))p.grants=[...t.default_grants];}
+  if(action==='table_permissions'&&a.mode!==undefined){
+   need(['original','restricted'].includes(a.mode));
+   if(a.mode==='original')delete t.allowed_signers;
+   else{
+    need(Array.isArray(a.user_ids));
+    const ids=[...new Set(a.user_ids)];
+    for(const id of ids){
+     const member=find(d.users,id);
+     need(!t.lab_id||member.lab_id===t.lab_id,'wrong_lab');
+     need(member.lab_id&&member.status==='approved'&&!member.blacklisted_at,'inactive');
+    }
+    t.allowed_signers=ids;
+   }
+  }else if(action==='table_permissions'){need(Array.isArray(a.user_ids));for(const member of a.user_ids)need(find(d.users,member).lab_id===t.lab_id,'wrong_lab');t.default_grants=[...new Set(a.user_ids)];for(const p of d.probes.filter(p=>p.table_id===t.id&&p.lab_id===t.lab_id&&(!a.probe_ids||a.probe_ids.includes(p.id))))p.grants=[...t.default_grants];}
   t.revision++;return t;
  }
  case 'stock_adjustment':{
@@ -88,7 +101,7 @@ export function applyWorkflow(d,u,action,a,now){
   else need(false);movement(p,a.kind,a.reason,before);return p;
  }
  case 'correct_probe':{
-  const p=find(d.probes,a.id),target=find(d.probes,a.target_id);need(owns(u,p.lab_id)&&owns(u,target.lab_id),'forbidden');need(d.probe_tables.some(t=>t.id===target.table_id&&t.status==='published'),'table_required');need(p.status==='in_use'&&target.status==='available'&&target.condition==='good'&&!target.holder&&p.lab_id===target.lab_id&&p.instrument_id===target.instrument_id,'probe_unavailable');need(clean(a.reason),'reason_required');const usage=d.usages.find(x=>x.probe_id===p.id&&!x.returned_at);need(usage);const before=structuredClone(p);usage.returned_at=stamp;usage.correction_reason=clean(a.reason);usage.corrected_by=u.id;d.usages.push({id:id(),probe_id:target.id,user_id:p.holder,actor_id:u.id,taken_at:usage.taken_at,recorded_at:stamp,corrects:usage.id,instrument_id:target.instrument_id,lab_id:target.lab_id,model:target.model,returned_at:null});target.holder=p.holder;target.status='in_use';p.holder=null;p.status='available';movement(p,'correction',a.reason,before);movement(target,'correction',a.reason,null);return p;
+  const p=find(d.probes,a.id),target=find(d.probes,a.target_id);need(owns(u,p.lab_id)&&owns(u,target.lab_id),'forbidden');need(d.probe_tables.some(t=>t.id===target.table_id&&t.status==='published'),'table_required');need(listedForBox(d.probe_tables.find(t=>t.id===target.table_id),p.holder),'box_restricted');need(p.status==='in_use'&&target.status==='available'&&target.condition==='good'&&!target.holder&&p.lab_id===target.lab_id&&p.instrument_id===target.instrument_id,'probe_unavailable');need(clean(a.reason),'reason_required');const usage=d.usages.find(x=>x.probe_id===p.id&&!x.returned_at);need(usage);const before=structuredClone(p);usage.returned_at=stamp;usage.correction_reason=clean(a.reason);usage.corrected_by=u.id;d.usages.push({id:id(),probe_id:target.id,user_id:p.holder,actor_id:u.id,taken_at:usage.taken_at,recorded_at:stamp,corrects:usage.id,instrument_id:target.instrument_id,lab_id:target.lab_id,model:target.model,returned_at:null});target.holder=p.holder;target.status='in_use';p.holder=null;p.status='available';movement(p,'correction',a.reason,before);movement(target,'correction',a.reason,null);return p;
  }
  case 'assign_operator':{
   const b=find(d.bookings,a.id),operator=find(d.users,a.operator_id);need(owns(u,b.lab_id),'forbidden');need(b.booking_method==='assisted'&&['pending','booked'].includes(b.status));need(operator.status==='approved'&&d.certifications.some(c=>c.user_id===operator.id&&c.instrument_id===b.instrument_id&&c.level==='advanced'),'instrument_access');b.operator_id=operator.id;return b;

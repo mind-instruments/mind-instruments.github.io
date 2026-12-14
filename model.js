@@ -23,6 +23,20 @@ const uid = () => crypto.randomUUID();
 const text = (s, max = 2000) => String(s ?? '').trim().slice(0, max);
 export const dateKey = (d = new Date()) => new Date(+new Date(d) + 8 * HOUR).toISOString().slice(0, 10);
 export const plusDays = (d, n) => dateKey(new Date(+new Date(`${d}T12:00:00+08:00`) + n * 24 * HOUR));
+export function cleanName(value){
+ need(typeof value==='string'&&value.trim().length>0&&value.trim().length<=100&&!/[\u0000-\u001f\u007f]/.test(value),'invalid_name');
+ return value.trim().replace(/\s+/gu,' ');
+}
+function labName(d,value,exclude){
+ const name=cleanName(value),key=x=>x.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
+ need(!d.labs.some(l=>!l.deleted_at&&l.id!==exclude&&key(l.name)===key(name)),'lab_duplicate');
+ return name;
+}
+export function registrationLab(data,body){
+ if(body.lab_id==='+new')return {lab_id:null,requested_lab_name:labName(data,body.new_lab_name)};
+ need(data.labs.some(l=>!l.deleted_at&&l.id===body.lab_id),'invalid_input');
+ return {lab_id:body.lab_id};
+}
 export function seed(now = Date.now()) {
   const mk = (id, name, role, lab, level = 'basic') => ({ id, name, role, lab_id: lab, level, status: 'approved', can_book: true, can_take: true, strikes: 0 });
   const users = [mk('admin', '系統管理者', 'system_admin', 'center', 'advanced'), mk('manager-a', '實驗室 A 代表', 'lab_manager', 'lab-a', 'advanced'), mk('user-a', '使用者 A', 'user', 'lab-a'), mk('manager-b', '實驗室 B 代表', 'lab_manager', 'lab-b', 'advanced'), mk('user-b', '使用者 B', 'user', 'lab-b', 'advanced')];
@@ -57,6 +71,28 @@ function validateUse(d,user,start,end,now,instrumentId,extension=false){
     }
   }
 }
+// Taipei has no DST. A Monday belongs to two windows; retain the earlier opening.
+export const afmSundayTime=d=>d.rules.afm_sunday_time??'00:00';
+const DAY=24*HOUR;
+const taipeiMonday=ms=>{
+ const local=new Date(ms+8*HOUR);
+ return Math.floor(+local/DAY)*DAY-8*HOUR-((local.getUTCDay()+6)%7)*DAY;
+};
+function afmOpens(d,user,monday){
+ const priority=manager(user)||qualification(d,user.id,DEFAULT_INSTRUMENT)==='advanced';
+ const [hour,minute]=afmSundayTime(d).split(':').map(Number);
+ return priority?monday-DAY+hour*HOUR+minute*60000:monday+9*HOUR;
+}
+export function afmCalendar(d,user,now=Date.now()){
+ let monday=taipeiMonday(now);
+ if(afmOpens(d,user,monday)>now)monday-=7*DAY;
+ while(afmOpens(d,user,monday+7*DAY)<=now)monday+=7*DAY;
+ return {through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
+}
+export function afmOpening(d,user,slot){
+ const monday=taipeiMonday(+new Date(slot));
+ return afmOpens(d,user,monday-(+new Date(slot)<monday+DAY?7*DAY:0));
+}
 export function validateSlot(d, user, start, end, now, exclude, extension = false, instrumentId=DEFAULT_INSTRUMENT, extra={}) {
   need(instrumentId!==PLD,'pld_week_only');
   need(validTimestamp(start)&&validTimestamp(end),'invalid_time');
@@ -64,10 +100,19 @@ export function validateSlot(d, user, start, end, now, exclude, extension = fals
   need(Number.isFinite(s) && Number.isFinite(e) && e > s && e > now && (extension || s > now), 'invalid_time');
   need(s % HOUR === 0 && e % HOUR === 0, 'whole_hours');
   validateUse(d,user,start,end,now,instrumentId,extension);
+  if(instrumentId===DEFAULT_INSTRUMENT){
+   const original=exclude&&d.bookings.find(b=>b.id===exclude&&resourceId(b)===instrumentId);
+   const retained=original&&+new Date(original.start)===s&&+new Date(original.end)===e;
+   if(!retained)need(now>=afmOpening(d,user,s),'afm_not_open');
+  }
   if(!extra.skipAvailability)need(!d.bookings.some(b => resourceId(b)===instrumentId && b.id !== exclude && occupied(b) && s < +new Date(b.end) && e > +new Date(b.start)), 'overlap');
   validatePlanningSlot(d,user,start,end,now,exclude,instrumentId,extra);
 }
-export function canSign(d, user, p) { if(d.probe_tables?.find(t=>t.id===p.table_id)?.status==='draft')return false; return active(user) && (manager(user) || user.can_take) && p.lab_id != null && (system(user) || (user.lab_id === p.lab_id && (manager(user) || p.grants.includes(user.id)))); }
+export const listedForBox=(table,id)=>table?.allowed_signers===undefined||table.allowed_signers.includes(id);
+export function canSign(d, user, p,now=Date.now()) {
+ const table=d.probe_tables?.find(t=>t.id===p.table_id);
+ if(!table||table.status==='draft'||!listedForBox(table,user.id))return false;
+ return active(user,now) && (manager(user) || user.can_take) && p.lab_id != null && (system(user) || (user.lab_id === p.lab_id && (manager(user) || p.grants.includes(user.id)))); }
 export function snapshot(d, id, calendarMode = 'simulated') {
   d=upgradeData(structuredClone(d));
   const u = d.users.find(x => x.id === id); need(u && !u.blacklisted_at, 'login_required');
@@ -75,10 +120,15 @@ export function snapshot(d, id, calendarMode = 'simulated') {
   const result = {
     pld:pldSnapshot(d,u),
     probe_models:active(u)?visibleProbeModels(d,u):[],
-    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>c.user_id===id||active(u)&&manages(u,d.users.find(x=>x.id===c.user_id))), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs, rules: { global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
+    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>c.user_id===id||active(u)&&manages(u,d.users.find(x=>x.id===c.user_id))), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:afmSundayTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;const {blacklist_history,blacklist_reason,blacklisted_by,...visible}=x;return visible;}),
-    people: d.users.filter(x => x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
-    probe_tables: (d.probe_tables || []).filter(t => (t.status!=='draft'||active(u)&&labAccess(u,t.lab_id)) && (active(u) && (system(u) || !t.lab_id || t.lab_id === u.lab_id) || d.probes.some(p => p.table_id === t.id && p.holder === id))),
+    people: d.users.filter(x => u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
+    probe_tables: (d.probe_tables || []).filter(t => (t.status!=='draft'||active(u)&&labAccess(u,t.lab_id)) && (active(u) && (system(u) || !t.lab_id || t.lab_id === u.lab_id) || d.probes.some(p => p.table_id === t.id && p.holder === id))).map(t=>{
+      if(active(u)&&labAccess(u,t.lab_id))return t;
+      const safe={...t,default_grants:(t.default_grants||[]).filter(x=>x===id)};
+      if(t.allowed_signers)safe.allowed_signers=t.allowed_signers.filter(x=>x===id);
+      return safe;
+    }),
     // Occupancy is shared. Private fields and identities are not.
     bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => (ownOrManaged(b)||historyAccess(d,u,'bookings',b.id)) ? { ...b } : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
     probes: d.probes.filter(p => (d.probe_tables.find(t=>t.id===p.table_id)?.status!=='draft'||active(u)&&labAccess(u,p.lab_id)) && ( p.holder === id || (active(u) && (system(u) || !p.lab_id || p.lab_id === u.lab_id)))).map(p => ({ ...p, grants: manager(u) ? p.grants : p.grants.filter(x => x === id) })),
@@ -106,7 +156,8 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   const d = upgradeData(structuredClone(source)), u = d.users.find(x => x.id === actorId), stamp = new Date(now).toISOString();
   need(u, 'login_required');
   need(!u.blacklisted_at, 'blacklisted');
-  need(active(u, now) || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
+  need(active(u, now) || action==='rename_self'&&u.status==='pending' || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
+  if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
   if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}
   if(action==='preview_history'||action==='import_history'){
     const result=importHistory(d,u,a.rows,a.reason,now);
@@ -127,7 +178,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   const approvePurchase = p => { const t = find(d.users, p.user_id), item = find(d.probes, p.probe_id); need(active(t), 'inactive'); need(p.status === 'pending' && (!item.lab_id) && item.status === 'available' && (!item.condition||item.condition==='good') && d.probe_tables.find(t=>t.id===item.table_id)?.status==='published', 'stock_unavailable'); Object.assign(item, { lab_id: p.lab_id, grants: [...new Set([...item.grants, t.id])] }); Object.assign(p, { status: 'approved', approved_by: u.id, approved_at: stamp, pricing:priced(d,t,item.price,'probe'),price: priced(d,t,item.price,'probe').amount }); for(const other of d.purchases.filter(x=>x.id!==p.id&&x.probe_id===p.probe_id&&x.status==='pending'))Object.assign(other,{status:'unavailable',reason:'stock_unavailable'}); };
   if(action.startsWith('pld_'))return {data:d,result:pldCommand(d,u,action,a,now,{rulesFor,queueCalendar,calendarMode})};
   const planningContext={command,validateSlot,queueCalendar,calendarMode};
-  const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode})||applyWorkflow(d,u,action,a,now);
+  const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode,listedForBox})||applyWorkflow(d,u,action,a,now,listedForBox);
   if(action==='certification_validity'&&workflow?.after?.instrument_id===PLD){
     updateCertifiedOffers(source,d,new Set([workflow.user_id]),now);
   }
@@ -177,7 +228,9 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     case 'purchase_probe': { const p = find(d.probes, a.probe_id);need(!p.price_pending,'price_pending'); need(!p.lab_id && p.status === 'available' && (!p.condition||p.condition==='good') && d.probe_tables.find(t=>t.id===p.table_id)?.status==='published', 'stock_unavailable'); need(!d.purchases.some(x => x.user_id === u.id && x.probe_id === p.id && x.status === 'pending'), 'duplicate_request'); const x = { id: uid(), probe_id: p.id, user_id: u.id, lab_id: u.lab_id, status: 'pending', created_at: stamp, pricing:priced(d,u,p.price,'probe'),price: priced(d,u,p.price,'probe').amount }; d.purchases.push(x); if (manager(u)) approvePurchase(x); entity = x; break; }
     case 'approve_purchase': case 'reject_purchase': { const x = find(d.purchases, a.id); subject = find(d.users, x.user_id); need(manages(u, subject) && x.status === 'pending', 'forbidden'); if (action === 'approve_purchase') approvePurchase(x); else { need(text(a.reason), 'reason_required'); Object.assign(x, { status: 'rejected', reason: text(a.reason), reviewed_at: stamp, reviewed_by: u.id }); } entity = x; break; }
     case 'sign_probe': {
-      const p = find(d.probes, a.id), t = find(d.users, a.user_id); need(d.probe_tables?.some(table => table.id === p.table_id && table.status !== 'draft'), 'table_required'); need(t.id === u.id || manages(u, t), 'forbidden'); need(canSign(d, t, p), 'probe_permission'); need(p.status === 'available', 'probe_unavailable');
+      const p = find(d.probes, a.id), t = find(d.users, a.user_id); need(d.probe_tables?.some(table => table.id === p.table_id && table.status !== 'draft'), 'table_required'); need(t.id === u.id || manages(u, t), 'forbidden'); need(listedForBox(d.probe_tables.find(table=>table.id===p.table_id),t.id),'box_restricted');
+      need(canSign(d, t, p,now), 'probe_permission');
+      need(p.status==='available'&&!p.holder&&(!p.condition||p.condition==='good'),'probe_unavailable');
       Object.assign(p, { holder: t.id, status: 'in_use' }); d.usages.push({ id: uid(), probe_id: p.id, user_id: t.id, actor_id: u.id, taken_at: stamp, instrument_id:p.instrument_id,lab_id:p.lab_id,model:p.model,returned_at: null }); entity = p; subject = t; break;
     }
     case 'probe_condition': case 'return_probe': {
@@ -210,14 +263,56 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     case 'save_instrument': {
       const current=a.id?find(d.instruments,a.id):null;const item=configureInstrument(d,u,a,current);if(current){detail.before=structuredClone(current);Object.assign(current,item);entity=current;}else{d.instruments.push(item);entity=item;}detail.after=structuredClone(item);break;
     }
+    case 'set_afm_opening': {
+      need(system(u),'forbidden');
+      need(typeof a.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(a.time),'invalid_time');
+      detail={before:afmSundayTime(d),after:a.time};d.rules.afm_sunday_time=a.time;
+      entity={id:DEFAULT_INSTRUMENT,instrument_id:DEFAULT_INSTRUMENT,time:a.time};break;
+    }
+    case 'rename_self': {
+      need(a.id===undefined||a.id===u.id,'forbidden');
+      const name=cleanName(a.name);
+      detail={before:u.name,after:name};u.name=name;entity={id:u.id,name};break;
+    }
+    case 'rename_lab':
+    case 'delete_lab': {
+      need(system(u),'forbidden');
+      const lab=find(d.labs,a.id);need(!lab.deleted_at,'stale_request');
+      need(!a.expected_name||a.expected_name===lab.name,'stale_request');
+      if(action==='rename_lab'){
+        const name=labName(d,a.name,lab.id);detail={before:lab.name,after:name};lab.name=name;
+      }else{
+        need(a.confirm===true,'confirmation_required');
+        need(lab.id!=='center'&&!d.users.some(x=>x.lab_id===lab.id),'lab_in_use');
+        need(![...d.bookings,...d.purchases,...d.extensions,...d.attendance_requests].some(x=>x.lab_id===lab.id&&x.status==='pending'),'lab_in_use');
+        lab.deleted_at=stamp;lab.deleted_by=u.id;detail={name:lab.name};
+      }
+      entity={id:lab.id,lab_id:lab.id,name:lab.name};break;
+    }
     case 'add_lab': {
-      need(system(u), 'forbidden'); const name = text(a.name, 100); need(name && !d.labs.some(l => l.name === name), 'invalid_input'); entity = { id: uid(), name }; d.labs.push(entity); break;
+      need(system(u), 'forbidden'); const name=labName(d,a.name); entity = { id: uid(), name }; d.labs.push(entity); break;
     }
     case 'update_user': {
       need(['can_book','can_take'].every(k=>a[k]===undefined||typeof a[k]==='boolean'),'invalid_input');
       const t = find(d.users, a.id); need(t.id !== u.id && manages(u, t), 'forbidden'); need(['approved', 'disabled', 'pending'].includes(a.status) && ['basic', 'advanced'].includes(a.level), 'invalid_input');
       need(!t.blacklisted_at,'blacklisted');
-      const before = { ...t }; if (system(u)) { need(['system_admin', 'lab_manager', 'user'].includes(a.role), 'invalid_input'); if (a.lab_id) find(d.labs, a.lab_id); need(!a.lab_id || a.lab_id === t.lab_id || (!d.probes.some(p => p.holder === t.id) && !d.bookings.some(b => b.user_id === t.id && (occupied(b) || b.status === 'pending')) && !d.purchases.some(p => p.user_id === t.id && p.status === 'pending') && !d.lab_accounts.some(x=>x.custodian_id===t.id&&x.status==='active') && !d.handovers.some(h=>[h.from_id,h.to_id].includes(t.id)&&!['completed','cancelled'].includes(h.status))), 'open_assignments'); if(a.role!==t.role&&a.role==='user')for(const h of d.handovers.filter(h=>h.to_id===t.id&&!['completed','cancelled'].includes(h.status))){h.approved_by=null;h.approved_at=null;h.requires_approval=true;h.status=h.accepted_at?'awaiting_approval':'awaiting_acceptance';h.revision++;}
+      const before = { ...t };
+      if(a.requested_lab_name!==undefined)need(t.requested_lab_name===a.requested_lab_name,'stale_request');
+      if(t.requested_lab_name){
+        need(system(u),'forbidden');
+        if(a.status==='approved'){
+          need(a.lab_id&&a.requested_lab_name===t.requested_lab_name,'lab_review_required');
+          if(a.lab_id==='+new'){
+            const lab={id:uid(),name:labName(d,t.requested_lab_name)};
+            d.labs.push(lab);a={...a,lab_id:lab.id};
+          }
+          delete t.requested_lab_name;
+        }else{
+          need(a.role==='user','lab_review_required');
+          a={...a,lab_id:null,can_book:false,can_take:false};
+        }
+      }
+      if (system(u)) { need(['system_admin', 'lab_manager', 'user'].includes(a.role), 'invalid_input'); if (a.lab_id) need(!find(d.labs, a.lab_id).deleted_at,'lab_unavailable'); need(!a.lab_id || a.lab_id === t.lab_id || (!d.probes.some(p => p.holder === t.id) && !d.bookings.some(b => b.user_id === t.id && (occupied(b) || b.status === 'pending')) && !d.purchases.some(p => p.user_id === t.id && p.status === 'pending') && !d.lab_accounts.some(x=>x.custodian_id===t.id&&x.status==='active') && !d.handovers.some(h=>[h.from_id,h.to_id].includes(t.id)&&!['completed','cancelled'].includes(h.status))), 'open_assignments'); if(a.role!==t.role&&a.role==='user')for(const h of d.handovers.filter(h=>h.to_id===t.id&&!['completed','cancelled'].includes(h.status))){h.approved_by=null;h.approved_at=null;h.requires_approval=true;h.status=h.accepted_at?'awaiting_approval':'awaiting_acceptance';h.revision++;}
       t.role = a.role; t.lab_id = a.lab_id || t.lab_id; if (t.role === 'lab_manager') { t.certified_by = u.id; t.certified_at = stamp; } }
       else need(!a.role || a.role === t.role, 'forbidden');
       Object.assign(t, { status: a.status, level: a.level, can_book: Boolean(a.can_book), can_take: Boolean(a.can_take) }); if (a.status === 'approved') t.suspended_until = null; entity = t; subject = t; detail = { before, after: { ...t } }; break;
@@ -254,7 +349,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     default: fail('unknown_action');
   }
   afterPlanningMutation(source,d,action,u,now);
-  if(['update_rules','save_instrument'].includes(action))d.rule_history.push({at:stamp,before:{rules:structuredClone(source.rules),instruments:structuredClone(source.instruments||[])},after:{rules:structuredClone(d.rules),instruments:structuredClone(d.instruments)}});
+  if(['update_rules','save_instrument','set_afm_opening'].includes(action))d.rule_history.push({at:stamp,before:{rules:structuredClone(source.rules),instruments:structuredClone(source.instruments||[])},after:{rules:structuredClone(d.rules),instruments:structuredClone(d.instruments)}});
   d.audit.unshift({ id: uid(), action,instrument_id:entity?.instrument_id||(action==='save_instrument'?entity.id:undefined), entity_id: entity?.id, actor_id: u.id, user_id: subject.id, lab_id: entity?.lab_id || subject.lab_id, created_at: stamp, detail });
   return { data: d, result: structuredClone(entity) };
 }

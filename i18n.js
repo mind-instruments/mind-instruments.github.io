@@ -1,4 +1,5 @@
 export const labels = {
+ rename_self:['已更新姓名','Name updated'],rename_lab:['已更新實驗室名稱','Lab renamed'],delete_lab:['已刪除實驗室','Lab removed'],set_afm_opening:['已更新 AFM 開放時間','AFM opening time updated'],
  pld_setup:['已保存週排班設定','Weekly settings saved'],pld_assign:['已調整時段','Assignments updated'],pld_preview:['試排完成','Allocation preview ready'],pld_publish:['已公布本週結果','Weekly results published'],pld_preferences:['已保存志願','Preferences saved'],pld_wait:['已登記候補','Waitlist joined'],pld_claim:['已確認預約','Booking confirmed'],pld_decline:['已婉拒候補','Offer declined'],pld_release:['已釋出時段','Block released'],
  add_probe_model:['已建立探針型號','Probe model created'],edit_probe_model:['已更新探針型號','Probe model updated'],
  save_fee_category:['已更新收費分類','Fee category updated'],assign_fee_category:['已指定收費分類','Fee category assigned'],
@@ -7,6 +8,13 @@ export const labels = {
  create_booking:['送出預約','Booking submitted'],approve_booking:['核准預約','Booking approved'],reject_booking:['拒絕預約','Booking declined'],cancel_booking:['取消預約','Booking cancelled'],checkin_booking:['預約簽到','Checked in'],checkout_booking:['預約簽退','Checked out'],request_extension:['申請延長','Extension requested'],approve_extension:['核准延長','Extension approved'],reject_extension:['拒絕延長','Extension declined'],purchase_probe:['購買耗材','Consumable purchase'],approve_purchase:['核准購買','Purchase approved'],reject_purchase:['拒絕購買','Purchase declined'],sign_probe:['簽署耗材','Item signed out'],return_probe:['歸還耗材','Item returned'],probe_condition:['更新耗材狀況','Condition updated'],probe_permissions:['變更耗材權限','Probe access changed'],review_probe:['檢查耗材','Item reviewed'],add_probe:['耗材入庫','Item added'],update_user:['變更帳號權限','Account updated'],update_rules:['變更規則','Rules updated'],retry_calendar:['重試日曆同步','Calendar retry']
 };
 export const errors = {
+ afm_not_open:['此時段尚未開放預約。請查看月曆上方的開放時間。','This slot is not open yet. See the opening time above the calendar.'],
+ invalid_name:['名稱不可空白，最長 100 個字元。','Enter a name of up to 100 characters.'],
+ lab_duplicate:['實驗室名稱已存在，請選擇既有實驗室或改用其他名稱。','This lab already exists. Select the existing lab or enter another name.'],
+ lab_unavailable:['此實驗室已移除，請重新整理後選擇其他實驗室。','This lab has been removed. Refresh and select another lab.'],
+ lab_in_use:['此實驗室仍有成員或待審申請，請先處理。','Reassign members and resolve pending applications before deleting this lab.'],
+ lab_review_required:['請核准新增實驗室，或指定一個既有實驗室。','Approve the proposed lab or choose an existing lab.'],
+ box_restricted:['此針盒限指定人員領用','Only designated users may sign out probes from this box.'],
  price_pending:['尚未設定單價，請洽管理者。','Contact the manager to set the price.'],
  pld_week_only:['請從 PLD 每週預約選取整個時段。','Select a whole block in PLD weekly booking.'],
  pld_resolve_assigned:['請先調整該成員或深夜時段已分配的格子。','Reassign the affected blocks first.'],
