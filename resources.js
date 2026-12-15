@@ -1,10 +1,22 @@
 import {upgradePlanning,certificationValid,enabled} from './planning-core.js';
 import {upgradeWorkflows} from './workflows.js';
 export const DEFAULT_INSTRUMENT='vero-afm';
-export function defaultInstrument(){return {id:DEFAULT_INSTRUMENT,name:'Vero AFM',location:'',status:'available',access:'approved',authorized_user_ids:[],manager_ids:[],rules:null,modes:[{id:'self',name:'自行操作',en:'Self-operated'},{id:'assisted',name:'委託操作',en:'Assisted service'},{id:'training',name:'教育訓練',en:'Training'}],checkout_statuses:[{id:'normal',name:'正常',en:'Normal',requires_notes:false,blocks_booking:false},{id:'issue',name:'異常但可使用',en:'Issue — usable',requires_notes:true,blocks_booking:false},{id:'stop',name:'故障／停止使用',en:'Fault — stop use',requires_notes:true,blocks_booking:true}]};}
+export const LEGACY_WEEKLY='pld';
+export const usesPreferences=i=>i?.booking_mode==='preferences';
+export const validClock=v=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+export function defaultInstrument(){return {id:DEFAULT_INSTRUMENT,booking_mode:'tiered',name:'Vero AFM',location:'',status:'available',access:'approved',authorized_user_ids:[],manager_ids:[],rules:null,modes:[{id:'self',name:'自行操作',en:'Self-operated'},{id:'assisted',name:'委託操作',en:'Assisted service'},{id:'training',name:'教育訓練',en:'Training'}],checkout_statuses:[{id:'normal',name:'正常',en:'Normal',requires_notes:false,blocks_booking:false},{id:'issue',name:'異常但可使用',en:'Issue — usable',requires_notes:true,blocks_booking:false},{id:'stop',name:'故障／停止使用',en:'Fault — stop use',requires_notes:true,blocks_booking:true}]};}
 export function upgradeData(d){
  d.instruments||=[defaultInstrument()];
- if(!d.instruments.some(i=>i.id==='pld'))d.instruments.push({...defaultInstrument(),id:'pld',name:'PLD 長膜機',access:'trained'});d.schema_revision=17;
+ // Only the legacy conversion needs to know the two old instrument identifiers.
+ if(!d.instruments.some(i=>i.id===LEGACY_WEEKLY))d.instruments.push({...defaultInstrument(),id:LEGACY_WEEKLY,name:'PLD 長膜機',access:'trained',booking_mode:'preferences'});
+ for(const i of d.instruments){
+  const legacy=i.booking_mode===undefined;
+  if(legacy)i.booking_mode=i.id===LEGACY_WEEKLY?'preferences':'tiered';
+  if(i.sunday_opening===undefined)i.sunday_opening=i.id===DEFAULT_INSTRUMENT?(d.rules.afm_sunday_time??'00:00'):!usesPreferences(i)?null:'00:00';
+  i.mode_revision??=0;
+ }
+ for(const w of d.pld_weeks||[])w.instrument_id??=LEGACY_WEEKLY;
+ d.schema_revision=18;
  // Legacy account levels alone are not proof of instrument certification.
  d.certifications||=[];
  for(const i of d.instruments){i.manager_ids||=[];i.authorized_user_ids||=[];i.access||='approved';}
@@ -25,7 +37,7 @@ export function instrumentAccess(u,i,d){return !!u&&!!i&&!!bookingMethod(d,u.id,
 export function currentBookingCertification(d,userId,instrumentId,now){
  const cert=certificationFor(d,userId,instrumentId);
  if(!certificationValid(cert,now)||!['assisted','basic','advanced'].includes(cert.level))return null;
- return instrumentId==='pld'&&cert.level==='assisted'?null:cert;
+ return usesPreferences(instrumentFor(d,instrumentId))&&cert.level==='assisted'?null:cert;
 }
 export function selectableInstruments(d,user,management=false,now=Date.now()){
  if(!enabled(user,now)||user.blacklisted_at)return [];
@@ -39,11 +51,28 @@ export function configureInstrument(d,u,a,existing){
  const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);},trim=x=>String(x??'').trim();
  need(existing?instrumentAdmin(u,existing):u.role==='system_admin','forbidden');
  need(trim(a.name)&&trim(a.name).length<=100&&['available','maintenance','inactive'].includes(a.status));
+ const booking_mode=a.booking_mode===undefined&&existing?existing.booking_mode:a.booking_mode;
+ need(['tiered','preferences'].includes(booking_mode),'invalid_booking_mode');
+ const switching=existing&&booking_mode!==existing.booking_mode;
+ if(existing&&a.mode_revision!==undefined)need(a.mode_revision===existing.mode_revision,'stale_request');
+ if(switching){
+  need(a.confirm_booking_mode===true&&a.previous_booking_mode===existing.booking_mode,'confirm_booking_mode');
+  need(a.mode_revision===existing.mode_revision,'stale_request');
+ }
+ const sunday_opening=booking_mode==='tiered'&&a.sunday_opening!==undefined?a.sunday_opening:existing?.sunday_opening===null&&!switching?null:existing?.sunday_opening??'00:00';
+ need(validClock(sunday_opening)||sunday_opening===null&&existing?.sunday_opening===null,'invalid_input');
+ const pref=key=>booking_mode==='preferences'&&a[key]!==undefined?a[key]:existing?.[key];
+ const preference_deadline=pref('preference_deadline'),offer_minutes=pref('offer_minutes');
+ if(preference_deadline!==undefined)need(validClock(preference_deadline),'invalid_input');
+ if(offer_minutes!==undefined)need(Number.isInteger(offer_minutes)&&offer_minutes>=1&&offer_minutes<=1440,'invalid_input');
+ const settings={booking_mode,sunday_opening,mode_revision:(existing?.mode_revision||0)+1};
+ if(preference_deadline!==undefined)settings.preference_deadline=preference_deadline;
+ if(offer_minutes!==undefined)settings.offer_minutes=offer_minutes;
  const cleanOptions=(items,kind)=>{need(Array.isArray(items)&&items.length>0&&items.length<=40,'checkout_options');const seen=new Set();return items.map(x=>{const name=trim(x.name),en=trim(x.en);need(name&&name.length<=100&&en.length<=100&&!seen.has(name),'checkout_options');seen.add(name);const id=existing?.[kind]?.some(v=>v.id===x.id)?x.id:crypto.randomUUID();return {id,name,en:en||name,...(kind==='checkout_statuses'?{requires_notes:!!x.requires_notes,blocks_booking:!!x.blocks_booking}:{})};});};
  const modes=cleanOptions(a.modes,'modes'),statuses=cleanOptions(a.checkout_statuses,'checkout_statuses');
  need(new Set(modes.map(x=>x.id)).size===modes.length&&new Set(statuses.map(x=>x.id)).size===statuses.length,'checkout_options');
  const ids=u.role==='system_admin'?(Array.isArray(a.authorized_user_ids)?[...new Set(a.authorized_user_ids)]:[]):existing.authorized_user_ids;need(ids.every(id=>d.users.some(u=>u.id===id)));need(['approved','trained'].includes(a.access));
  const managerIds=u.role==='system_admin'?[...new Set(a.manager_ids||[])]:existing.manager_ids;need(managerIds.every(id=>d.users.some(u=>u.id===id&&['system_admin','lab_manager'].includes(u.role))));
  let rules=null;if(a.rules){const r=a.rules;need(Number.isInteger(r.start_hour)&&Number.isInteger(r.end_hour)&&r.start_hour>=0&&r.end_hour<=24&&r.start_hour<r.end_hour&&Number.isInteger(r.max_hours)&&r.max_hours>=1&&r.max_hours<=24&&['all','advanced','closed'].includes(r.weekend)&&['all','advanced','closed'].includes(r.evening)&&['system_admin','lab_manager'].includes(r.extension_role),'invalid_rules');need(r.hourly_rate==null||Number.isFinite(r.hourly_rate)&&r.hourly_rate>=0,'invalid_price');rules={start_hour:r.start_hour,end_hour:r.end_hour,max_hours:r.max_hours,weekend:r.weekend,evening:r.evening,extension_role:r.extension_role,hourly_rate:r.hourly_rate??null};}
- return {id:existing?.id||crypto.randomUUID(),name:trim(a.name),location:trim(a.location).slice(0,200),status:a.status,access:u.role==='system_admin'?a.access:existing.access,authorized_user_ids:ids,manager_ids:managerIds,rules,modes,checkout_statuses:statuses};
+ return {...settings,id:existing?.id||crypto.randomUUID(),name:trim(a.name),location:trim(a.location).slice(0,200),status:a.status,access:u.role==='system_admin'?a.access:existing.access,authorized_user_ids:ids,manager_ids:managerIds,rules,modes,checkout_statuses:statuses};
 }

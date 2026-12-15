@@ -1,4 +1,4 @@
-import {PLD,pldCommand,pldSnapshot,reconcilePld,updateCertifiedOffers} from './pld.js';
+import {pldCommand,pldSnapshot,reconcilePld,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
@@ -8,7 +8,7 @@ import {applyPlanning,previewPlanning,reconcilePlanning} from './planning-action
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
 import {applyWorkflow, slotsFor} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
@@ -72,39 +72,38 @@ function validateUse(d,user,start,end,now,instrumentId,extension=false){
   }
 }
 // Taipei has no DST. A Monday belongs to two windows; retain the earlier opening.
-export const afmSundayTime=d=>d.rules.afm_sunday_time??'00:00';
+export const afmSundayTime=(d,id=DEFAULT_INSTRUMENT)=>instrumentFor(d,id)?.sunday_opening??'00:00';
 const DAY=24*HOUR;
 const taipeiMonday=ms=>{
  const local=new Date(ms+8*HOUR);
  return Math.floor(+local/DAY)*DAY-8*HOUR-((local.getUTCDay()+6)%7)*DAY;
 };
-function afmOpens(d,user,monday){
- const priority=manager(user)||qualification(d,user.id,DEFAULT_INSTRUMENT)==='advanced';
- const [hour,minute]=afmSundayTime(d).split(':').map(Number);
+function afmOpens(d,user,monday,instrumentId){
+ const priority=manager(user)||qualification(d,user.id,instrumentId)==='advanced';
+ const [hour,minute]=afmSundayTime(d,instrumentId).split(':').map(Number);
  return priority?monday-DAY+hour*HOUR+minute*60000:monday+9*HOUR;
 }
-export function afmCalendar(d,user,now=Date.now()){
+export function afmCalendar(d,user,now=Date.now(),instrumentId=DEFAULT_INSTRUMENT){
  let monday=taipeiMonday(now);
- if(afmOpens(d,user,monday)>now)monday-=7*DAY;
- while(afmOpens(d,user,monday+7*DAY)<=now)monday+=7*DAY;
- return {through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
+ if(afmOpens(d,user,monday,instrumentId)>now)monday-=7*DAY;
+ while(afmOpens(d,user,monday+7*DAY,instrumentId)<=now)monday+=7*DAY;
+ return {through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY,instrumentId),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
 }
-export function afmOpening(d,user,slot){
+export function afmOpening(d,user,slot,instrumentId=DEFAULT_INSTRUMENT){
  const monday=taipeiMonday(+new Date(slot));
- return afmOpens(d,user,monday-(+new Date(slot)<monday+DAY?7*DAY:0));
+ return afmOpens(d,user,monday-(+new Date(slot)<monday+DAY?7*DAY:0),instrumentId);
 }
 export function validateSlot(d, user, start, end, now, exclude, extension = false, instrumentId=DEFAULT_INSTRUMENT, extra={}) {
-  need(instrumentId!==PLD,'pld_week_only');
+  const target=instrumentFor(d,instrumentId);
+  const original=exclude&&d.bookings.find(b=>b.id===exclude&&resourceId(b)===instrumentId);
+  const retained=original&&+new Date(original.start)===+new Date(start)&&+new Date(original.end)===+new Date(end);
+  need(!usesPreferences(target)||retained&&!original.pld_week,'pld_week_only');
   need(validTimestamp(start)&&validTimestamp(end),'invalid_time');
   const s = +new Date(start), e = +new Date(end), r = rulesFor(d, user,instrumentId);
   need(Number.isFinite(s) && Number.isFinite(e) && e > s && e > now && (extension || s > now), 'invalid_time');
   need(s % HOUR === 0 && e % HOUR === 0, 'whole_hours');
   validateUse(d,user,start,end,now,instrumentId,extension);
-  if(instrumentId===DEFAULT_INSTRUMENT){
-   const original=exclude&&d.bookings.find(b=>b.id===exclude&&resourceId(b)===instrumentId);
-   const retained=original&&+new Date(original.start)===s&&+new Date(original.end)===e;
-   if(!retained)need(now>=afmOpening(d,user,s),'afm_not_open');
-  }
+  if(!retained&&target.sunday_opening!==null)need(now>=afmOpening(d,user,s,instrumentId),'afm_not_open');
   if(!extra.skipAvailability)need(!d.bookings.some(b => resourceId(b)===instrumentId && b.id !== exclude && occupied(b) && s < +new Date(b.end) && e > +new Date(b.start)), 'overlap');
   validatePlanningSlot(d,user,start,end,now,exclude,instrumentId,extra);
 }
@@ -179,7 +178,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   if(action.startsWith('pld_'))return {data:d,result:pldCommand(d,u,action,a,now,{rulesFor,queueCalendar,calendarMode})};
   const planningContext={command,validateSlot,queueCalendar,calendarMode};
   const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode,listedForBox})||applyWorkflow(d,u,action,a,now,listedForBox);
-  if(action==='certification_validity'&&workflow?.after?.instrument_id===PLD){
+  if(action==='certification_validity'&&usesPreferences(instrumentFor(d,workflow?.after?.instrument_id))){
     updateCertifiedOffers(source,d,new Set([workflow.user_id]),now);
   }
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
@@ -257,7 +256,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         d.audit.unshift({id:uid(),action:'set_certifications',instrument_id:next.instrument_id,entity_id:next.id,actor_id:u.id,user_id:target.id,lab_id:target.lab_id,created_at:stamp,detail:{before:source.certifications?.find(c=>c.id===next.id)||null,after:{...next}}});
         results.push({...next});
       }
-      updateCertifiedOffers(source,d,new Set(results.filter(c=>c.instrument_id===PLD).map(c=>c.user_id)),now);
+      updateCertifiedOffers(source,d,new Set(results.filter(c=>usesPreferences(instrumentFor(d,c.instrument_id))).map(c=>c.user_id)),now);
       return {data:d,result:results};
     }
     case 'save_instrument': {
@@ -266,8 +265,11 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     case 'set_afm_opening': {
       need(system(u),'forbidden');
       need(typeof a.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(a.time),'invalid_time');
-      detail={before:afmSundayTime(d),after:a.time};d.rules.afm_sunday_time=a.time;
-      entity={id:DEFAULT_INSTRUMENT,instrument_id:DEFAULT_INSTRUMENT,time:a.time};break;
+      const item=find(d.instruments,a.instrument_id||DEFAULT_INSTRUMENT);
+      need(!usesPreferences(item),'invalid_booking_mode');
+      if(a.mode_revision!==undefined)need(a.mode_revision===item.mode_revision,'stale_request');
+      detail={before:item.sunday_opening,after:a.time};item.sunday_opening=a.time;item.mode_revision++;
+      entity={id:item.id,instrument_id:item.id,time:a.time};break;
     }
     case 'rename_self': {
       need(a.id===undefined||a.id===u.id,'forbidden');

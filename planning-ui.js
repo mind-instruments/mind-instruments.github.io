@@ -8,7 +8,7 @@ export function createPlanningUI(context){
  const reason=()=>c().field(c().t('原因','Reason'),'<textarea name="reason" maxlength="2000" required></textarea>');
  const choice=(name,items,value)=>`<select name="${name}">${c().options(items,value)}</select>`;
  const instruments=()=>c().d.instruments.map(i=>[i.id,i.name]);
- const personalChoices=()=>selectableInstruments(c().d,c().me()).filter(i=>i.id!=='pld').map(i=>[i.id,i.name]);
+ const personalChoices=()=>selectableInstruments(c().d,c().me()).filter(i=>i.booking_mode!=='preferences').map(i=>[i.id,i.name]);
  const memberOptions=()=>c().d.users.filter(u=>u.status==='approved').map(u=>[u.id,u.name]);
  const label=s=>({obsolete:['已失效','No longer valid'],cost_open:['待核對','On hold'],available:['可用','Available'],maintenance:['維護中','Maintenance'],reschedule:['已改期','Rescheduled'],cancel:['已取消','Cancelled'],revoked:['已撤銷','Revoked'],basic:['一般','Standard'],waiting:['候補中','Waiting'],offered:['等待本人確認','Your confirmation needed'],requested:['候補已送審','Submitted for approval'],fulfilled:['候補成功','Booked'],ineligible:['資格待確認','Eligibility changed'],expired:['已到期','Expired'],released:['已釋放','Released'],open:['開放','Open'],resolved:['已調整','Adjusted'],unresolved:['待處理','Unresolved'],present:['出席','Present'],absent:['缺席','Absent'],enrolled:['已報名','Enrolled'],accepted:['已接任','Accepted'],declined:['已婉拒','Declined'],active:['有效','Active'],inactive:['停用','Inactive'],closed:['已結案','Closed'],cancelled:['已取消','Cancelled'],pending:['待確認','Pending']})[s]?.[c().state.lang==='en'?1:0]||c().label(s);
  const tag=s=>`<span class="badge ${s==='offered'||s==='open'?'pending':s==='expired'?'cancelled':'approved'}">${c().esc(label(s))}</span>`;
@@ -40,7 +40,7 @@ export function createPlanningUI(context){
    const target=action==='plan-waitlist'&&id?d.bookings.find(b=>b.id===id)?.instrument_id:null;
    const choices=personalChoices();
    if(!choices.length||(target&&!choices.some(([key])=>key===target))){
-    modal(t('儀器預約','Instrument bookings'),t('此功能沒有可選的儀器。PLD 請使用每週預約；其他儀器請向實驗室管理者確認認證。','No instruments are available for this action. Use weekly booking for PLD or check your certification with your lab manager.'));return true;
+    modal(t('儀器預約','Instrument bookings'),t('此功能沒有可選的儀器。志願登記請使用每週預約；其他儀器請向實驗室管理者確認認證。','No instruments are available for this action. Use weekly booking for ranked preferences or check your certification with your lab manager.'));return true;
    }
   }
   if(action==='plan-series'){const start=new Date(Math.ceil((Date.now()+24*3600000)/3600000)*3600000).toISOString(),end=new Date(Date.parse(start)+3600000).toISOString();modal(t('週期預約','Recurring booking'),field(t('儀器','Instrument'),choice('instrument_id',personalChoices(),x.state.instrument))+dateFields(start,end)+`<div class="form-grid">${field(t('場次數','Occurrences'),input('count',4,'number','min="1" max="36" required'))}${field(t('間隔天數','Interval in days'),input('interval_days',7,'number','min="1" max="30" required'))}</div>`+bookingFields(x.state.instrument),f=>previewSubmit('series',{...bookArgs(f,val(f,'instrument_id')),start:iso(val(f,'start')),end:iso(val(f,'end')),count:num(f,'count'),interval_days:num(f,'interval_days')}));const form=document.querySelector('#dialog form');form.elements.instrument_id.onchange=()=>{const saved=new FormData(form);document.querySelector('#planning-booking-fields').outerHTML=bookingFields(form.elements.instrument_id.value);form.elements.purpose.value=saved.get('purpose');};return true;}

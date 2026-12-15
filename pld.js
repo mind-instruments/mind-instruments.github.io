@@ -1,8 +1,8 @@
 import {certificationValid,notice,validatePlanningSlot,bookingExtras} from './planning-core.js';
 import {priced} from './pricing.js';
-import {currentBookingCertification} from './resources.js';
+import {currentBookingCertification,LEGACY_WEEKLY,instrumentAdmin,usesPreferences,instrumentFor} from './resources.js';
 
-export const PLD='pld';
+export const PLD=LEGACY_WEEKLY; // Compatibility for old requests missing an instrument.
 const DAY=86400000,HOUR=3600000,groups=['博士生','碩士生','專題生'];
 const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);};
 const stamp=n=>new Date(n).toISOString();
@@ -19,51 +19,64 @@ export function weekSlots(id){
   return {key:String(k),day:localDay(day),part,start:stamp(day+[9,16,24][part]*HOUR),end:stamp(day+[16,24,33][part]*HOUR)};
  });
 }
-const manager=(d,u)=>u.role==='system_admin'||u.role==='lab_manager'&&d.instruments.find(i=>i.id===PLD)?.manager_ids.includes(u.id);
+const manager=(d,u,instrumentId)=>instrumentAdmin(u,instrumentFor(d,instrumentId));
+const scope=w=>w.instrument_id??LEGACY_WEEKLY;
+const belongs=(w,instrumentId)=>scope(w)===instrumentId;
+const activeWeek=(d,w)=>usesPreferences(instrumentFor(d,scope(w)));
 const open=(w,s)=>s.part!==2||w.nights.includes(s.day);
 const count=(w,id)=>Object.values(w.assignments).filter(x=>x===id).length;
 const limit=(w,id)=>w.roster.find(r=>r.user_id===id)?.limit??0;
 const availableUser=(d,u,now)=>u?.status==='approved'&&!u.blacklisted_at&&(!u.suspended_until||Date.parse(u.suspended_until)<=now)&&(u.role!=='user'||u.can_book);
-function eligible(d,id,s,now){
- const u=d.users.find(u=>u.id===id),cert=currentBookingCertification(d,id,PLD,now);
- return availableUser(d,u,now)&&certificationValid(cert,s.start,stamp(Date.parse(s.end)-1))&&d.instruments.find(i=>i.id===PLD)?.status==='available';
+function eligible(d,id,s,now,instrumentId){
+ const u=d.users.find(u=>u.id===id),cert=currentBookingCertification(d,id,instrumentId,now);
+ return availableUser(d,u,now)&&certificationValid(cert,s.start,stamp(Date.parse(s.end)-1))&&instrumentFor(d,instrumentId)?.status==='available';
 }
-function rotatedRoster(d,id){
- const last=(d.pld_weeks||[]).filter(w=>w.id<id).sort((a,b)=>b.id.localeCompare(a.id))[0];
+function rotatedRoster(d,id,instrumentId=LEGACY_WEEKLY){
+ const last=(d.pld_weeks||[]).filter(w=>belongs(w,instrumentId)&&w.id<id).sort((a,b)=>b.id.localeCompare(a.id))[0];
  if(!last)return [];
  const weeks=Math.round((midnight(id)-midnight(last.id))/(7*DAY));
  return groups.flatMap(group=>{const all=last.roster.filter(r=>r.group===group),n=weeks%(all.length||1);return structuredClone([...all.slice(n),...all.slice(0,n)]);});
 }
-function newWeek(d,id){
- return {id,revision:0,roster:rotatedRoster(d,id),phase:'open',nights:[],preferences:{},assignments:{},locked:[],wait:[],deadline:stamp(midnight(id)+18*HOUR),offer_minutes:60};
+function newWeek(d,id,instrumentId){
+ const instrument=instrumentFor(d,instrumentId);
+ const [h,m]=(instrument.preference_deadline||'18:00').split(':').map(Number);
+ return {id,instrument_id:instrumentId,revision:0,roster:rotatedRoster(d,id,instrumentId),phase:'open',nights:[],preferences:{},assignments:{},locked:[],wait:[],deadline:stamp(midnight(id)+h*HOUR+m*60000),offer_minutes:instrument.offer_minutes??60};
 }
 export function pldSnapshot(d,u,now=Date.now()){
  if(!availableUser(d,u,now))return {weeks:[],people:[]};
- const admin=manager(d,u);
- return {manager:admin,personalEligible:!!currentBookingCertification(d,u.id,PLD,now),people:admin?d.users.filter(v=>availableUser(d,v,now)&&currentBookingCertification(d,v.id,PLD,now)).map(({id,name})=>({id,name})):[],
-  weeks:(d.pld_weeks||[]).map(w=>admin?structuredClone(w):{
-   id:w.id,revision:w.revision,phase:w.phase,deadline:w.deadline,nights:w.nights,roster:w.roster.filter(r=>r.user_id===u.id),preferences:{[u.id]:w.preferences[u.id]},
+ const views=d.instruments.filter(usesPreferences).map(i=>[i.id,weekView(d,u,i.id,now)]);
+ // Keep the original snapshot shape for already-open clients without duplicating weeks.
+ const by_instrument=Object.fromEntries(views);
+ const primary=by_instrument[LEGACY_WEEKLY]||{manager:false,weeks:[],people:[]};
+ delete by_instrument[LEGACY_WEEKLY];
+ return {...primary,by_instrument};
+}
+function weekView(d,u,instrumentId,now){
+ const admin=manager(d,u,instrumentId);
+ return {instrument_id:instrumentId,manager:admin,personalEligible:!!currentBookingCertification(d,u.id,instrumentId,now),people:admin?d.users.filter(v=>availableUser(d,v,now)&&currentBookingCertification(d,v.id,instrumentId,now)).map(({id,name})=>({id,name})):[],
+  weeks:(d.pld_weeks||[]).filter(w=>belongs(w,instrumentId)).map(w=>admin?structuredClone(w):{
+   id:w.id,instrument_id:instrumentId,revision:w.revision,phase:w.phase,deadline:w.deadline,nights:w.nights,roster:w.roster.filter(r=>r.user_id===u.id),preferences:{[u.id]:w.preferences[u.id]},
    assignments:Object.fromEntries(Object.entries(w.assignments).filter(([k,v])=>w.phase==='published'||v===u.id&&w.locked.includes(k)).map(([k,v])=>[k,v===u.id?v:'occupied'])),
    held:w.wait.filter(x=>x.status==='offered').map(x=>x.slot),wait:w.wait.filter(x=>x.user_id===u.id)
   })};
 }
 function canSchedule(d,w,id,s,now){
- if(!eligible(d,id,s,now)||Date.parse(s.start)<=now)return false;
- try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,undefined,PLD,{skipApproval:true});return !d.bookings.some(b=>b.instrument_id===PLD&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
+ if(!eligible(d,id,s,now,scope(w))||Date.parse(s.start)<=now)return false;
+ try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,undefined,scope(w),{skipApproval:true});return !d.bookings.some(b=>b.instrument_id===scope(w)&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
 }
 // A renewal must not revive an invitation that lapsed before the next scheduler run.
 export function updateCertifiedOffers(previous,d,users,now){
  if(!users.size)return;
  let expired=false;
  for(const w of d.pld_weeks||[]){
-  if(w.phase!=='published')continue;
+  if(!activeWeek(d,w)||w.phase!=='published')continue;
   const offers=w.wait.filter(x=>x.status==='offered'&&users.has(x.user_id));
   if(!offers.length)continue;
   const slots=weekSlots(w.id);
   let changed=false;
   for(const offer of offers){
    const s=slots.find(s=>s.key===offer.slot);
-   if(s&&Date.parse(offer.expires_at)>now&&eligible(previous,offer.user_id,s,now)&&eligible(d,offer.user_id,s,now))continue;
+   if(s&&Date.parse(offer.expires_at)>now&&eligible(previous,offer.user_id,s,now,scope(w))&&eligible(d,offer.user_id,s,now,scope(w)))continue;
    offer.status='expired';changed=true;
   }
   if(changed){w.revision++;expired=true;}
@@ -72,20 +85,22 @@ export function updateCertifiedOffers(previous,d,users,now){
 }
 export function reconcilePld(d,now){
  const monday=weekMonday(now);
- if(d.pld_weeks?.length && !d.pld_weeks.some(w=>w.id===monday)){
-  const previous=d.pld_weeks.filter(w=>w.id<monday).sort((a,b)=>b.id.localeCompare(a.id))[0];
-  if(previous){
-   const week=newWeek(d,monday);
-   week.deadline=stamp(midnight(monday)+Date.parse(previous.deadline)-midnight(previous.id));
-   week.offer_minutes=previous.offer_minutes;week.revision=1;d.pld_weeks.push(week);
-  }
+ for(const i of d.instruments.filter(usesPreferences)){
+  const weeks=(d.pld_weeks||[]).filter(w=>belongs(w,i.id));
+  if(!weeks.length||weeks.some(w=>w.id===monday))continue;
+  const previous=weeks.filter(w=>w.id<monday).sort((a,b)=>b.id.localeCompare(a.id))[0];
+  if(!previous)continue;
+  const week=newWeek(d,monday,i.id);
+  if(!i.preference_deadline)week.deadline=stamp(midnight(monday)+Date.parse(previous.deadline)-midnight(previous.id));
+  if(!i.offer_minutes)week.offer_minutes=previous.offer_minutes;
+  week.revision=1;d.pld_weeks.push(week);
  }
  for(const w of d.pld_weeks||[]){
-  if(w.phase!=='published'||midnight(w.id)+9*DAY<now)continue;
+  if(!activeWeek(d,w)||w.phase!=='published'||midnight(w.id)+9*DAY<now)continue;
   let changed=false;
   for(const s of weekSlots(w.id)){
    const key=s.key,owner=w.assignments[key];
-   const live=d.bookings.find(b=>b.pld_week===w.id&&b.pld_slot===key&&['booked','checked_in','completed','no_show'].includes(b.status));
+   const live=d.bookings.find(b=>b.instrument_id===scope(w)&&b.pld_week===w.id&&b.pld_slot===key&&['booked','checked_in','completed','no_show'].includes(b.status));
    if(live){if(owner!==live.user_id){w.assignments[key]=live.user_id;changed=true;}continue;}
    if(owner){delete w.assignments[key];changed=true;}
    const waiting=w.wait.filter(x=>x.slot===key&&['waiting','offered'].includes(x.status));
@@ -100,17 +115,18 @@ export function reconcilePld(d,now){
    const rank=id=>w.roster.findIndex(r=>r.user_id===id);
    const next=waiting.filter(x=>x.status==='waiting'&&count(w,x.user_id)<limit(w,x.user_id)&&canSchedule(d,w,x.user_id,s,now)).sort((a,b)=>count(w,a.user_id)-count(w,b.user_id)||rank(a.user_id)-rank(b.user_id))[0];
    if(next){next.status='offered';next.expires_at=stamp(Math.min(Date.parse(s.start),now+w.offer_minutes*60000));changed=true;
-    notice(d,next.user_id,'pld_offer',next.id,'PLD 候補邀請 '+s.day+' '+['09–16','16–24','24–09'][s.part]+'，請於 '+new Date(next.expires_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'})+' 前回覆。',now);}
+    notice(d,next.user_id,'pld_offer',next.id,instrumentFor(d,scope(w)).name+' 候補邀請 '+s.day+' '+['09–16','16–24','24–09'][s.part]+'，請於 '+new Date(next.expires_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'})+' 前回覆。',now);}
   }
   if(changed)w.revision++;
  }
 }
 export function pldCommand(d,u,action,a,now,ctx){
- const id=a.week;
+ const id=a.week,instrumentId=a.instrument_id??LEGACY_WEEKLY,instrument=instrumentFor(d,instrumentId);
+ need(usesPreferences(instrument),'invalid_booking_mode');
  need(typeof id==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(id)&&Number.isFinite(midnight(id))&&weekMonday(midnight(id))===id);
- d.pld_weeks??=[];let w=d.pld_weeks.find(x=>x.id===id);
- const admin=manager(d,u),slots=weekSlots(id),slot=k=>{const s=slots.find(s=>s.key===k);need(s);return s;};
- if(!w){need(action==='pld_setup'&&admin,'forbidden');w=newWeek(d,id);d.pld_weeks.push(w);}
+ d.pld_weeks??=[];let w=d.pld_weeks.find(x=>belongs(x,instrumentId)&&x.id===id);
+ const admin=manager(d,u,instrumentId),slots=weekSlots(id),slot=k=>{const s=slots.find(s=>s.key===k);need(s);return s;};
+ if(!w){need(action==='pld_setup'&&admin,'forbidden');w=newWeek(d,id,instrumentId);d.pld_weeks.push(w);}
  const respondingToOffer=action==='pld_claim'||action==='pld_decline';
  if(respondingToOffer&&a.offer_id!==undefined){
   const invitation=w.wait.find(x=>x.id===a.offer_id&&x.slot===a.slot&&x.user_id===u.id);
@@ -130,10 +146,10 @@ export function pldCommand(d,u,action,a,now,ctx){
   if(!published)w.phase='open';
   Object.assign(w,{roster,nights:[...new Set(a.nights)],deadline:stamp(Date.parse(a.deadline)),offer_minutes:a.offer_minutes});
  }else if(action==='pld_preferences'){
-  need(availableUser(d,u,now)&&currentBookingCertification(d,u.id,PLD,now),'instrument_access');
+  need(availableUser(d,u,now)&&currentBookingCertification(d,u.id,instrumentId,now),'instrument_access');
   need(!published&&localDay(now)===id&&now<Date.parse(w.deadline),'pld_closed');
   need(limit(w,u.id)>0,'instrument_access');need(Number.isInteger(a.total)&&a.total>=0&&a.total<=21&&Array.isArray(a.ranks)&&new Set(a.ranks).size===a.ranks.length&&a.ranks.length<=21);
-  need(a.ranks.every(k=>open(w,slot(k))&&eligible(d,u.id,slot(k),now)),'instrument_access');
+  need(a.ranks.every(k=>open(w,slot(k))&&eligible(d,u.id,slot(k),now,instrumentId)),'instrument_access');
   w.preferences[u.id]={total:a.total,ranks:a.ranks};w.phase='open';
  }else if(action==='pld_preview'){
   need(!published,'pld_closed');
@@ -147,7 +163,7 @@ export function pldCommand(d,u,action,a,now,ctx){
  }else if(action==='pld_assign'){
   need(Array.isArray(a.changes)&&a.changes.length>0&&a.changes.length<=21&&new Set(a.changes.map(x=>x.slot)).size===a.changes.length);
   for(const change of a.changes){const s=slot(change.slot);need(open(w,s)&&Date.parse(s.start)>now,'pld_closed');
-   if(change.user_id){need(w.roster.some(r=>r.user_id===change.user_id)&&eligible(d,change.user_id,s,now),'instrument_access');w.assignments[s.key]=change.user_id;}
+   if(change.user_id){need(w.roster.some(r=>r.user_id===change.user_id)&&eligible(d,change.user_id,s,now,instrumentId),'instrument_access');w.assignments[s.key]=change.user_id;}
    else delete w.assignments[s.key];if(!w.locked.includes(s.key))w.locked.push(s.key);
   }
  }else if(action==='pld_publish'){need(w.phase==='preview'&&now>=Date.parse(w.deadline),'pld_preview_required');w.phase='published';}
@@ -155,7 +171,7 @@ export function pldCommand(d,u,action,a,now,ctx){
   need(published&&s&&open(w,s)&&Date.parse(s.start)>now,'pld_closed');
   const offer=w.wait.find(x=>x.slot===key&&x.status==='offered');
   if(action==='pld_wait'){
-   need(w.assignments[key]&&w.assignments[key]!==u.id&&eligible(d,u.id,s,now)&&limit(w,u.id)>0,'instrument_access');
+   need(w.assignments[key]&&w.assignments[key]!==u.id&&eligible(d,u.id,s,now,instrumentId)&&limit(w,u.id)>0,'instrument_access');
    need(!w.wait.some(x=>x.slot===key&&x.user_id===u.id&&['waiting','offered'].includes(x.status)),'duplicate_request');
    w.wait.push({id:crypto.randomUUID(),slot:key,user_id:u.id,status:'waiting'});
   }else if(action==='pld_decline'){need(offer?.user_id===u.id,'forbidden');offer.status='declined';}
@@ -169,27 +185,27 @@ export function pldCommand(d,u,action,a,now,ctx){
  if(!published&&action==='pld_assign'){
   for(const change of a.changes){
    const k=change.slot;if(before[k]===w.assignments[k])continue;
-   for(const person of [before[k],w.assignments[k]].filter(Boolean))notice(d,person,'pld_manual',id+'|'+w.revision+'|'+k,'PLD 公布前人工調整：'+slot(k).day+' '+['09–16','16–24','24–09'][slot(k).part]+(w.assignments[k]===person?' 已指定給您。':' 已釋出。'),now);
+   for(const person of [before[k],w.assignments[k]].filter(Boolean))notice(d,person,'pld_manual',instrumentId+'|'+id+'|'+w.revision+'|'+k,instrument.name+' 公布前人工調整：'+slot(k).day+' '+['09–16','16–24','24–09'][slot(k).part]+(w.assignments[k]===person?' 已指定給您。':' 已釋出。'),now);
   }
  }
  if(w.phase==='published'){
   const dirty=slots.filter(s=>published?before[s.key]!==w.assignments[s.key]:!!w.assignments[s.key]);
   for(const s of dirty){const old=published&&before[s.key];if(!old)continue;
-   const b=d.bookings.find(b=>b.pld_week===id&&b.pld_slot===s.key&&b.status==='booked'&&b.user_id===old);
+   const b=d.bookings.find(b=>b.instrument_id===instrumentId&&b.pld_week===id&&b.pld_slot===s.key&&b.status==='booked'&&b.user_id===old);
    need(b,'stale_request');Object.assign(b,{status:'cancelled',cancelled_by:u.id,cancelled_at:stamp(now)});ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));
-   notice(d,old,'pld_change',b.id+'cancel','PLD 原時段已釋出或調整：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
+   notice(d,old,'pld_change',b.id+'cancel',instrument.name+' 原時段已釋出或調整：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
   }
   for(const s of dirty){const owner=w.assignments[s.key];if(!owner)continue;
    need(canSchedule(d,w,owner,s,now),'pld_conflict');
-   const user=d.users.find(x=>x.id===owner),pricing=priced(d,user,ctx.rulesFor(d,user,PLD).hourly_rate);
-   const b={...bookingExtras(d,user,{...s,instrument_id:PLD},now),id:crypto.randomUUID(),pld_week:id,pld_slot:s.key,instrument_id:PLD,instrument_name:d.instruments.find(i=>i.id===PLD).name,user_id:owner,lab_id:user.lab_id,booking_method:'self',qualification_at_booking:d.certifications.find(c=>c.instrument_id===PLD&&c.user_id===owner).level,start:s.start,end:s.end,status:'booked',purpose:'PLD',approved_by:admin?u.id:w.published_by,responsible_id:admin?u.id:w.published_by,created_at:stamp(now),pricing,hourly_rate:pricing.amount};
-   d.bookings.push(b);ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));notice(d,owner,'pld_change',b.id,'PLD 預約已確認：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
+   const user=d.users.find(x=>x.id===owner),pricing=priced(d,user,ctx.rulesFor(d,user,instrumentId).hourly_rate);
+   const b={...bookingExtras(d,user,{...s,instrument_id:instrumentId},now),id:crypto.randomUUID(),pld_week:id,pld_slot:s.key,instrument_id:instrumentId,instrument_name:instrument.name,user_id:owner,lab_id:user.lab_id,booking_method:'self',qualification_at_booking:d.certifications.find(c=>c.instrument_id===instrumentId&&c.user_id===owner).level,start:s.start,end:s.end,status:'booked',purpose:instrument.name,approved_by:admin?u.id:w.published_by,responsible_id:admin?u.id:w.published_by,created_at:stamp(now),pricing,hourly_rate:pricing.amount};
+   d.bookings.push(b);ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));notice(d,owner,'pld_change',b.id,instrument.name+' 預約已確認：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
    for(const x of w.wait.filter(x=>x.slot===s.key&&x.status==='offered'))x.status=x.user_id===owner?'accepted':'waiting';
   }
   if(!published)w.published_by=u.id;
  }
  w.revision++;reconcilePld(d,now);
- d.audit.unshift({id:crypto.randomUUID(),action,entity_id:id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp(now),detail:{before,after:{...w.assignments},changes:a.changes,revision:w.revision}});
- return {id,revision:w.revision,phase:w.phase};
+ d.audit.unshift({id:crypto.randomUUID(),action,instrument_id:instrumentId,entity_id:id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp(now),detail:{before,after:{...w.assignments},changes:a.changes,revision:w.revision}});
+ return {id,instrument_id:instrumentId,revision:w.revision,phase:w.phase};
 }
 export {rotatedRoster};

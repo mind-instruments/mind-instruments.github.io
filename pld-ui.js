@@ -1,7 +1,8 @@
 import {localDay,weekMonday,weekSlots,rotatedRoster} from './pld.js';
 const periods=['09:00–16:00','16:00–24:00','24:00–09:00'];
+const viewFor=(d,id)=>d.pld?.by_instrument?.[id]||(d.pld?.instrument_id===id?d.pld:null)||{weeks:[],people:[]};
 export function pldScreen(c){
- const {d,state,t,esc,button,head,instrumentBar,management}=c,view=d.pld||{weeks:[],people:[]};
+ const {d,state,t,esc,button,head,instrumentBar,management}=c,view=viewFor(d,state.instrument),instrument=d.instruments?.find(i=>i.id===state.instrument);
  const id=state.pldWeek||weekMonday(),w=view.weeks.find(w=>w.id===id),manager=view.manager&&management();
  const now=Date.now(),day=localDay(now),pastDeadline=w&&now>=Date.parse(w.deadline);
  const accepting=w&&w.phase!=='published'&&day===id&&!pastDeadline;
@@ -10,7 +11,7 @@ export function pldScreen(c){
    (w&&manager?button(t('人工調整','Adjust assignments'),'pld-assign'):'')+
    (w&&manager&&w.phase!=='published'?button(t('試排志願','Preview allocation'),'pld-preview')+(w.phase==='preview'&&pastDeadline?button(t('公布本週結果','Publish results'),'pld-publish'):''):'')+
    (accepting&&view.personalEligible!==false&&w.roster.some(r=>r.user_id===d.me.id&&r.limit>0)?button(t('填寫／修改志願','Rank preferences'),'pld-pref'):'');
- let html=head(t('PLD 每週預約','PLD weekly booking'),'')+instrumentBar()+
+ let html=head((instrument?esc(instrument.name)+' · ':'')+t('每週預約','Weekly booking'),'')+instrumentBar()+
   `<div class="toolbar">${button('←','pld-prev')}${esc(id)} ${t('週一分配','Monday allocation')}${button('→','pld-next')}</div>`;
  if(w){
   const preferenceStatus=accepting?t('填寫志願','Preferences open'):day<id?t('志願尚未開放','Preferences not open yet'):t('志願已截止','Preferences closed');
@@ -33,8 +34,8 @@ export function pldScreen(c){
 }
 export async function pldAction(c,action,key){
  if(!action.startsWith('pld-'))return false;
- const {d,state,t,esc,modal,field,options,run,render}=c,view=d.pld,id=state.pldWeek||weekMonday(),w=view.weeks.find(x=>x.id===id),slots=weekSlots(id);
- const submit=(op,args={})=>run(op,{week:id,revision:w?.revision||0,...args});
+ const {d,state,t,esc,modal,field,options,run,render}=c,instrumentId=state.instrument,instrument=d.instruments.find(i=>i.id===instrumentId),view=viewFor(d,instrumentId),id=state.pldWeek||weekMonday(),w=view.weeks.find(x=>x.id===id),slots=weekSlots(id);
+ const submit=(op,args={})=>run(op,{instrument_id:instrumentId,week:id,revision:w?.revision||0,...args});
  const label=s=>s.day+' '+periods[s.part],isOpen=s=>s.part!==2||w?.nights.includes(s.day);
  const input=(name,value,min,max,type='number')=>`<input type="${type}" name="${name}" value="${esc(String(value))}" min="${min}" max="${max}">`;
  const name=id=>view.people.find(p=>p.id===id)?.name||id;
@@ -42,12 +43,12 @@ export async function pldAction(c,action,key){
   state.pldWeek=weekMonday(Date.parse(id+'T12:00:00+08:00')+(action==='pld-prev'?-7:7)*86400000);render();return true;
  }
  if(action==='pld-setup'){
-  const previous=w?.roster||rotatedRoster({pld_weeks:view.weeks},id);
+  const previous=w?.roster||rotatedRoster({pld_weeks:view.weeks},id,instrumentId);
   const rows=[...previous,...view.people.filter(p=>!previous.some(r=>r.user_id===p.id)).map(p=>({user_id:p.id,group:'',limit:2}))];
-  modal(t('PLD 每週設定','PLD week settings'),field(t('週一志願截止時間（台北）','Monday deadline (Taipei)'),input('deadline',w?new Date(Date.parse(w.deadline)+28800000).toISOString().slice(11,16):'18:00','00:00','23:59','time'))+
-   field(t('候補回覆期限（分鐘）','Waitlist response (minutes)'),input('minutes',w?.offer_minutes||60,1,1440))+
+  modal(esc(instrument.name)+' · '+t('每週設定','Week settings'),field(t('週一志願截止時間（台北）','Monday deadline (Taipei)'),input('deadline',w?new Date(Date.parse(w.deadline)+28800000).toISOString().slice(11,16):instrument.preference_deadline||'18:00','00:00','23:59','time'))+
+   field(t('候補回覆期限（分鐘）','Waitlist response (minutes)'),input('minutes',w?.offer_minutes||instrument.offer_minutes||60,1,1440))+
    '<h3>'+t('開放深夜時段','Enable overnight blocks')+'</h3>'+slots.filter(s=>s.part===2).map(s=>`<label><input type="checkbox" name="nights" value="${s.day}" ${w?.nights.includes(s.day)?'checked':''}>${s.day.slice(5)} </label>`).join('')+
-   '<h3>'+t('輪選名單','Allocation roster')+'</h3><p>'+t('先在「儀器認證」授予 PLD 一般或進階資格。選擇組別即列入名單。','Grant basic or advanced PLD certification, then select a group to enroll a member.')+'</p>'+rows.map((r,i)=>
+   '<h3>'+t('輪選名單','Allocation roster')+'</h3><p>'+t('先在「儀器認證」授予此儀器一般或進階資格。選擇組別即列入名單。','Grant basic or advanced certification for this instrument, then select a group to enroll a member.')+'</p>'+rows.map((r,i)=>
     `<div class="panel"><strong>${esc(name(r.user_id))}</strong><div class="form-grid">${field(t('組別','Group'),`<select name="g${i}">${options([['',t('不列入','Exclude')],['博士生',t('博士生','PhD')],['碩士生',t('碩士生','Master’s')],['專題生',t('專題生','Project student')]],r.group)}</select>`)}${field(t('順位','Order'),input('r'+i,i+1,1,500))}${field(t('上限','Limit'),input('l'+i,r.limit,0,21))}</div></div>`).join(''),f=>submit('pld_setup',{deadline:id+'T'+f.get('deadline')+':00+08:00',offer_minutes:Number(f.get('minutes')),nights:f.getAll('nights'),roster:rows.map((r,i)=>({user_id:r.user_id,group:f.get('g'+i),limit:Number(f.get('l'+i)),order:Number(f.get('r'+i))})).filter(r=>r.group).sort((a,b)=>a.order-b.order)}));
  }else if(action==='pld-pref'){
   const pref=w.preferences[d.me.id]||{total:1,ranks:[]};
