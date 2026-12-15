@@ -65,11 +65,11 @@ function canSchedule(d,w,id,s,now){
  try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,undefined,scope(w),{skipApproval:true});return !d.bookings.some(b=>b.instrument_id===scope(w)&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
 }
 // A renewal must not revive an invitation that lapsed before the next scheduler run.
-export function updateCertifiedOffers(previous,d,users,now){
+export function updateCertifiedOffers(previous,d,users,now,instrumentId){
  if(!users.size)return;
  let expired=false;
  for(const w of d.pld_weeks||[]){
-  if(!activeWeek(d,w)||w.phase!=='published')continue;
+  if(scope(w)!==instrumentId||w.phase!=='published')continue;
   const offers=w.wait.filter(x=>x.status==='offered'&&users.has(x.user_id));
   if(!offers.length)continue;
   const slots=weekSlots(w.id);
@@ -81,11 +81,28 @@ export function updateCertifiedOffers(previous,d,users,now){
   }
   if(changed){w.revision++;expired=true;}
  }
- if(expired)reconcilePld(d,now);
+ if(expired)reconcilePld(d,now,instrumentId);
 }
-export function reconcilePld(d,now){
+// Keep a live invitation reserved during a temporary switch to direct booking.
+// Expose only the interval and expiry to the calendar, never the invitee.
+export function pausedHolds(d,id){
+ const holds=[];
+ for(const w of d.pld_weeks||[]){
+  if((id&&scope(w)!==id)||activeWeek(d,w)||w.phase!=='published')continue;
+  const offered=w.wait.filter(x=>x.status==='offered');
+  if(!offered.length)continue;
+  const slots=weekSlots(w.id);
+  for(const x of offered){
+   const s=slots.find(s=>s.key===x.slot);
+   if(s)holds.push({instrument_id:scope(w),start:s.start,end:s.end,status:'offered',expires_at:x.expires_at});
+  }
+ }
+ return holds;
+}
+export function reconcilePld(d,now,onlyInstrument){
  const monday=weekMonday(now);
  for(const i of d.instruments.filter(usesPreferences)){
+  if(onlyInstrument&&i.id!==onlyInstrument)continue;
   const weeks=(d.pld_weeks||[]).filter(w=>belongs(w,i.id));
   if(!weeks.length||weeks.some(w=>w.id===monday))continue;
   const previous=weeks.filter(w=>w.id<monday).sort((a,b)=>b.id.localeCompare(a.id))[0];
@@ -96,7 +113,7 @@ export function reconcilePld(d,now){
   week.revision=1;d.pld_weeks.push(week);
  }
  for(const w of d.pld_weeks||[]){
-  if(!activeWeek(d,w)||w.phase!=='published'||midnight(w.id)+9*DAY<now)continue;
+  if((onlyInstrument&&scope(w)!==onlyInstrument)||!activeWeek(d,w)||w.phase!=='published'||midnight(w.id)+9*DAY<now)continue;
   let changed=false;
   for(const s of weekSlots(w.id)){
    const key=s.key,owner=w.assignments[key];
@@ -204,7 +221,7 @@ export function pldCommand(d,u,action,a,now,ctx){
   }
   if(!published)w.published_by=u.id;
  }
- w.revision++;reconcilePld(d,now);
+ w.revision++;reconcilePld(d,now,instrumentId);
  d.audit.unshift({id:crypto.randomUUID(),action,instrument_id:instrumentId,entity_id:id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp(now),detail:{before,after:{...w.assignments},changes:a.changes,revision:w.revision}});
  return {id,instrument_id:instrumentId,revision:w.revision,phase:w.phase};
 }

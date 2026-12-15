@@ -30,6 +30,24 @@ export const resourceId=x=>x?.instrument_id||DEFAULT_INSTRUMENT;
 export const instrumentFor=(d,id=DEFAULT_INSTRUMENT)=>d.instruments?.find(i=>i.id===id)||(id===DEFAULT_INSTRUMENT&&!d.instruments?defaultInstrument():null);
 export const instrumentAdmin=(u,i)=>u?.role==='system_admin'||u?.role==='lab_manager'&&i?.manager_ids?.includes(u.id);
 export const certificationLevels=['none','assisted','basic','advanced'];
+// A week revision does not change when its instrument switches away and back.
+// Resolve record actions from the stored entity, never a caller-supplied instrument.
+export function bookingEpoch(d,action,a={}){
+ const record=list=>d[list]?.find(x=>x.id===a.id);
+ let id;
+ if(action.startsWith('pld_'))id=a.instrument_id??LEGACY_WEEKLY;
+ else if(['create_booking','create_bookings','create_series','import_bookings','join_waitlist','create_training'].includes(action))id=a.instrument_id||DEFAULT_INSTRUMENT;
+ else if(['approve_booking','reject_booking','cancel_booking','request_extension','no_show','confirm_unoccupied','confirm_instrument_release'].includes(action))id=record('bookings')?.instrument_id;
+ else if(['approve_extension','reject_extension'].includes(action))id=record('extensions')?.instrument_id;
+ else if(['accept_waitlist','cancel_waitlist'].includes(action))id=record('waitlist')?.instrument_id;
+ else if(action==='cancel_series')id=record('booking_series')?.instrument_id;
+ if(id)return instrumentFor(d,id)?.booking_epoch??0;
+}
+export function stampBooking(d,action,args){
+ if(!d||args?.booking_epoch!==undefined)return args;
+ const epoch=bookingEpoch(d,action,args);
+ return epoch===undefined?args:{...args,booking_epoch:epoch};
+}
 export const certificationFor=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>d.certifications?.find(c=>c.user_id===userId&&c.instrument_id===instrumentId);
 export const qualification=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>certificationFor(d,userId,instrumentId)?.level||'none';
 export const bookingMethod=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>({assisted:'assisted',basic:'self',advanced:'self'})[qualification(d,userId,instrumentId)]||null;
@@ -54,7 +72,7 @@ export function configureInstrument(d,u,a,existing){
  const booking_mode=a.booking_mode===undefined&&existing?existing.booking_mode:a.booking_mode;
  need(['tiered','preferences'].includes(booking_mode),'invalid_booking_mode');
  const switching=existing&&booking_mode!==existing.booking_mode;
- if(existing&&a.mode_revision!==undefined)need(a.mode_revision===existing.mode_revision,'stale_request');
+ if(existing&&(a.mode_revision!==undefined||existing.booking_epoch))need(a.mode_revision===existing.mode_revision,'stale_request');
  if(switching){
   need(a.confirm_booking_mode===true&&a.previous_booking_mode===existing.booking_mode,'confirm_booking_mode');
   need(a.mode_revision===existing.mode_revision,'stale_request');
@@ -66,6 +84,8 @@ export function configureInstrument(d,u,a,existing){
  if(preference_deadline!==undefined)need(validClock(preference_deadline),'invalid_input');
  if(offer_minutes!==undefined)need(Number.isInteger(offer_minutes)&&offer_minutes>=1&&offer_minutes<=1440,'invalid_input');
  const settings={booking_mode,sunday_opening,mode_revision:(existing?.mode_revision||0)+1};
+ // Only method changes invalidate an existing booking view. Keep old records unchanged.
+ if(switching||existing?.booking_epoch)settings.booking_epoch=(existing?.booking_epoch??0)+(switching?1:0);
  if(preference_deadline!==undefined)settings.preference_deadline=preference_deadline;
  if(offer_minutes!==undefined)settings.offer_minutes=offer_minutes;
  const cleanOptions=(items,kind)=>{need(Array.isArray(items)&&items.length>0&&items.length<=40,'checkout_options');const seen=new Set();return items.map(x=>{const name=trim(x.name),en=trim(x.en);need(name&&name.length<=100&&en.length<=100&&!seen.has(name),'checkout_options');seen.add(name);const id=existing?.[kind]?.some(v=>v.id===x.id)?x.id:crypto.randomUUID();return {id,name,en:en||name,...(kind==='checkout_statuses'?{requires_notes:!!x.requires_notes,blocks_booking:!!x.blocks_booking}:{})};});};

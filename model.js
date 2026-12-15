@@ -1,4 +1,4 @@
-import {pldCommand,pldSnapshot,reconcilePld,updateCertifiedOffers} from './pld.js';
+import {pldCommand,pldSnapshot,reconcilePld,pausedHolds,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
@@ -8,7 +8,7 @@ import {applyPlanning,previewPlanning,reconcilePlanning} from './planning-action
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
 import {applyWorkflow, slotsFor} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
@@ -105,6 +105,7 @@ export function validateSlot(d, user, start, end, now, exclude, extension = fals
   validateUse(d,user,start,end,now,instrumentId,extension);
   if(!retained&&target.sunday_opening!==null)need(now>=afmOpening(d,user,s,instrumentId),'afm_not_open');
   if(!extra.skipAvailability)need(!d.bookings.some(b => resourceId(b)===instrumentId && b.id !== exclude && occupied(b) && s < +new Date(b.end) && e > +new Date(b.start)), 'overlap');
+  if(!extra.skipAvailability&&!usesPreferences(target))need(!pausedHolds(d,instrumentId).some(h=>Date.parse(h.expires_at)>now&&s<Date.parse(h.end)&&e>Date.parse(h.start)),'waitlist_hold');
   validatePlanningSlot(d,user,start,end,now,exclude,instrumentId,extra);
 }
 export const listedForBox=(table,id)=>table?.allowed_signers===undefined||table.allowed_signers.includes(id);
@@ -140,6 +141,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     mail_jobs:d.mail_jobs.filter(x=>x.user_id===id||active(u)&&labAccess(u,x.lab_id)).map(({body,to,...x})=>x),
     calendar_jobs: active(u) && system(u) ? d.calendar_jobs : []
   };
+  result.waitlist_holds.push(...pausedHolds(d));
   return structuredClone(result);
 }
 function queueCalendar(d, b, mode, now) {
@@ -156,6 +158,8 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   need(u, 'login_required');
   need(!u.blacklisted_at, 'blacklisted');
   need(active(u, now) || action==='rename_self'&&u.status==='pending' || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
+  const epoch=bookingEpoch(d,action,a);
+  if(epoch!==undefined)need((a.booking_epoch===undefined?0:a.booking_epoch)===epoch,'booking_mode_changed');
   if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
   if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}
   if(action==='preview_history'||action==='import_history'){
@@ -178,8 +182,8 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   if(action.startsWith('pld_'))return {data:d,result:pldCommand(d,u,action,a,now,{rulesFor,queueCalendar,calendarMode})};
   const planningContext={command,validateSlot,queueCalendar,calendarMode};
   const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode,listedForBox})||applyWorkflow(d,u,action,a,now,listedForBox);
-  if(action==='certification_validity'&&usesPreferences(instrumentFor(d,workflow?.after?.instrument_id))){
-    updateCertifiedOffers(source,d,new Set([workflow.user_id]),now);
+  if(action==='certification_validity'&&workflow?.after?.instrument_id){
+    updateCertifiedOffers(source,d,new Set([workflow.user_id]),now,workflow.after.instrument_id);
   }
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
@@ -256,18 +260,22 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         d.audit.unshift({id:uid(),action:'set_certifications',instrument_id:next.instrument_id,entity_id:next.id,actor_id:u.id,user_id:target.id,lab_id:target.lab_id,created_at:stamp,detail:{before:source.certifications?.find(c=>c.id===next.id)||null,after:{...next}}});
         results.push({...next});
       }
-      updateCertifiedOffers(source,d,new Set(results.filter(c=>usesPreferences(instrumentFor(d,c.instrument_id))).map(c=>c.user_id)),now);
+      for(const id of new Set(results.map(c=>c.instrument_id))){
+        updateCertifiedOffers(source,d,new Set(results.filter(c=>c.instrument_id===id).map(c=>c.user_id)),now,id);
+      }
       return {data:d,result:results};
     }
     case 'save_instrument': {
-      const current=a.id?find(d.instruments,a.id):null;const item=configureInstrument(d,u,a,current);if(current){detail.before=structuredClone(current);Object.assign(current,item);entity=current;}else{d.instruments.push(item);entity=item;}detail.after=structuredClone(item);break;
+      const current=a.id?find(d.instruments,a.id):null;const item=configureInstrument(d,u,a,current);if(current){detail.before=structuredClone(current);Object.assign(current,item);entity=current;}else{d.instruments.push(item);entity=item;}detail.after=structuredClone(item);
+      if(current&&detail.before.booking_mode!==item.booking_mode&&usesPreferences(item))reconcilePld(d,now,item.id);
+      break;
     }
     case 'set_afm_opening': {
       need(system(u),'forbidden');
       need(typeof a.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(a.time),'invalid_time');
       const item=find(d.instruments,a.instrument_id||DEFAULT_INSTRUMENT);
       need(!usesPreferences(item),'invalid_booking_mode');
-      if(a.mode_revision!==undefined)need(a.mode_revision===item.mode_revision,'stale_request');
+      if(a.mode_revision!==undefined||item.booking_epoch)need(a.mode_revision===item.mode_revision,'stale_request');
       detail={before:item.sunday_opening,after:a.time};item.sunday_opening=a.time;item.mode_revision++;
       entity={id:item.id,instrument_id:item.id,time:a.time};break;
     }

@@ -11,7 +11,7 @@ import {createHistoryUI} from './history-import-ui.js';
 import {createUserDirectory} from './user-directory-ui.js';
 import {createWorkflowUI,bookingReviewLabel,reviewRequest} from './workflow-ui.js';
 import {analysisView} from './analytics-ui.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, usesPreferences, instrumentFor, instrumentAdmin, resourceId, certificationLevels, certificationFor, qualification, bookingMethod, selectableInstruments } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, stampBooking, usesPreferences, instrumentFor, instrumentAdmin, resourceId, certificationLevels, certificationFor, qualification, bookingMethod, selectableInstruments } from './resources.js';
 import { selectionGroups, validateSelection, rangeSelection, nextAvailableDay } from './calendar.js';
 import { Client } from './client.js';
 import { manager, system, manages, labAccess, active, occupied, canSign, listedForBox, afmSundayTime, afmCalendar, afmOpening, rulesFor, validateSlot, dateKey, plusDays, HOUR } from './model.js';
@@ -27,14 +27,14 @@ const err=e=>errors[e.message]?t(...errors[e.message]):t('操作失敗，請重�
 const badge=(s,custom)=>`<span class="badge ${esc(s)}">${esc(custom||label(s))}</span>`;
 const button=(title,action,id='',cls='secondary small',extra='')=>`<button class="btn ${cls}" data-action="${action}" data-id="${esc(id)}" ${extra}>${title}</button>`;
 const empty=msg=>`<div class="empty-state">${msg||t('目前沒有資料','Nothing here yet')}</div>`;
-const api=new Client();let d,busy=false,toastTimer;
+const api=new Client();let d,busy=false,toastTimer,dialogView=null;
 const photoCache=new Map(),loadingPhotos=new Set();let photoEpoch=api.sessionEpoch;
 function clearPhotos(){for(const url of photoCache.values())URL.revokeObjectURL(url);photoCache.clear();loadingPhotos.clear();photoEpoch=api.sessionEpoch;}
 async function hydratePhotos(){if(!api.external)return;if(photoEpoch!==api.sessionEpoch)clearPhotos();for(const img of document.querySelectorAll('img[data-photo-id]')){const id=img.dataset.photoId;if(photoCache.has(id)){img.src=photoCache.get(id);continue;}if(loadingPhotos.has(id))continue;loadingPhotos.add(id);const epoch=api.sessionEpoch;try{const response=await api.resource('photo/'+encodeURIComponent(id));if(!response.ok||!response.headers.get('content-type')?.startsWith('image/jpeg'))continue;const blob=await response.blob();if(epoch!==api.sessionEpoch)continue;const url=URL.createObjectURL(blob);photoCache.set(id,url);for(const other of document.querySelectorAll('img[data-photo-id]'))if(other.dataset.photoId===id)other.src=url;}catch{}finally{loadingPhotos.delete(id);}}}
 new MutationObserver(()=>{void hydratePhotos();}).observe(document.documentElement,{childList:true,subtree:true});
 const pldContext=()=>({d,state,me,t,esc,button,head,instrumentBar,management,field,modal,run,options,render});
 const wf=createWorkflowUI(()=>({d,state,t,esc,button,panel,head,options,instrumentBar,management,labAccess,me,badge,canSign,empty,label,fmt,username,field,modal,run,api,system,optionName,toast}));
-const planner=createPlanningUI(()=>({d,state,t,esc,button,panel,head,options,management,me,empty,label,fmt,username,field,modal,run,api,system,toast,labname,active,range,refresh,err,render,money,optionName}));
+const planner=createPlanningUI(()=>({d,stamp:stampFromView,state,t,esc,button,panel,head,options,management,me,empty,label,fmt,username,field,modal,run,api,system,toast,labname,active,range,refresh,err,render,money,optionName}));
 const accounts=createAccountUI(()=>({d,state,t,esc,button,panel,head,options,management,me,empty,label,fmt,username,field,modal,run,api,system,toast,labname,active,range,refresh,err,render}));
 const pricingUI=createPricingUI(()=>({d,me,t,esc,head,panel,button,modal,field,options,run}));
 const historyUI=createHistoryUI(()=>({d,me,active,t,esc,head,button,panel,system,run,refresh,render,toast,modal,field,err}));
@@ -65,16 +65,32 @@ const panel=(title,content,sub='',action='')=>`<section class="panel"><div class
 const field=(title,input)=>`<label class="field">${title}${input}</label>`;
 const options=(values,selected)=>values.map(([v,l])=>`<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(l)}</option>`).join('');
 function toast(msg){$('#toast').textContent=msg;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),5000);}
-function resetIdentityView(){historyUI.reset();d=null;state.manage=false;state.page='home';state.selected.clear();state.anchor=null;state.probeTable=null;state.calendarReady=false;state.certDraft.clear();resetDirectory();state.analyticsResult=null;state.analyticsSequence++;state.analysis.lab='';state.auth='login';const dialog=$('#dialog');dialog.close();dialog.innerHTML='';busy=false;if(api.info)renderAuth();else $('#app').textContent=t('確認登入狀態…','Checking sign-in…');}
+function resetIdentityView(){dialogView=null;historyUI.reset();d=null;state.manage=false;state.page='home';state.selected.clear();state.anchor=null;state.probeTable=null;state.calendarReady=false;state.certDraft.clear();resetDirectory();state.analyticsResult=null;state.analyticsSequence++;state.analysis.lab='';state.auth='login';const dialog=$('#dialog');dialog.close();dialog.innerHTML='';busy=false;if(api.info)renderAuth();else $('#app').textContent=t('確認登入狀態…','Checking sign-in…');}
 api.onSessionChange=phase=>{clearPhotos();resetIdentityView();if(phase==='changed')(api.info?refresh():api.init().then(refresh)).catch(e=>toast(err(e)));};
 function pendingPanel(){const p=api.pending();if(!p)return '';let action;try{action=JSON.parse(p.encoded).action;}catch{}return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(label(action||''))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
 api.onPendingChange=()=>{const box=$('#pending-operation');if(box)box.innerHTML=pendingPanel();};
-async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);d=next;render();document.querySelectorAll('.calendar-wrap,.table-scroll').forEach((el,i)=>{if(scroll[i]){el.scrollLeft=scroll[i][0];el.scrollTop=scroll[i][1];}});}catch(e){if(e.message==='session_changed')return;if(['login_required','password_change_required'].includes(e.message)){d=null;state.auth=e.message==='password_change_required'?'change-password':'login';if(state.auth==='change-password'){const auth=await api.request('auth-state');api.sessionContext=auth.sessionContext||null;}if(!api.info)await api.init();$('#dialog').close();$('#dialog').innerHTML='';renderAuth();}else throw e;}}
-async function run(action,args){const result=await api.mutate(action,args);toast(label(action));return result;}
-function modal(title,body,onSubmit){const dialog=$('#dialog');dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
+async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);
+ if(d&&state.instrument&&(instrumentFor(d,state.instrument)?.booking_epoch??0)!==(instrumentFor(next,state.instrument)?.booking_epoch??0)){
+  state.selected.clear();state.anchor=null;state.drag=null;state.pldWeek=null;state.calendarReady=false;
+ }
+ d=next;render();document.querySelectorAll('.calendar-wrap,.table-scroll').forEach((el,i)=>{if(scroll[i]){el.scrollLeft=scroll[i][0];el.scrollTop=scroll[i][1];}});}catch(e){if(e.message==='session_changed')return;if(['login_required','password_change_required'].includes(e.message)){d=null;state.auth=e.message==='password_change_required'?'change-password':'login';if(state.auth==='change-password'){const auth=await api.request('auth-state');api.sessionContext=auth.sessionContext||null;}if(!api.info)await api.init();$('#dialog').close();$('#dialog').innerHTML='';renderAuth();}else throw e;}}
+// A dialog must submit the version it displayed, including multi-step previews.
+function stampFromView(action,args){return stampBooking($('#dialog').open&&dialogView?dialogView:d,action,args);}
+async function run(action,args){const result=await api.mutate(action,stampFromView(action,args));toast(label(action));return result;}
+function modal(title,body,onSubmit){const dialog=$('#dialog');
+ if(!dialog.open){dialogView=d;dialog.onclose=()=>{if(!dialog.open)dialogView=null;};}
+ dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
  btn.textContent=t('正在更新…','Updating…');
  try{await refresh();}finally{if(dialog.contains(btn))dialog.close();}
-}}catch(e){if(e.message!=='session_changed'){const error=dialog.querySelector('.form-error');if(dialog.open&&error)error.textContent=err(e);else toast(err(e));}}finally{busy=false;btn.disabled=false;}};if(!dialog.open)dialog.showModal();}
+}}catch(e){if(e.message!=='session_changed'){const error=dialog.querySelector('.form-error');if(dialog.open&&error){
+ error.textContent=err(e);
+ if(e.message==='booking_mode_changed'){
+  const reload=document.createElement('button');reload.type='button';reload.className='btn secondary small';
+  reload.textContent=t('關閉並重新整理','Close and refresh');
+  reload.onclick=async()=>{dialog.close();try{await refresh();}catch(err2){toast(err(err2));}};
+  error.append(' ',reload);
+ }
+ }else toast(err(e));}}finally{busy=false;btn.disabled=false;}};if(!dialog.open)dialog.showModal();}
 function render(){
  state.renderMinute=Math.floor(Date.now()/60000);
  if(!manager(me()))state.manage=false;
@@ -313,7 +329,7 @@ async function releaseAction(action,id,el,event){
  if(action==='new-booking'){openCalendar();return true;}
  if(action==='select-slot'){if(state.suppressClick){state.suppressClick=false;return true;}selectSlot(Number(el.dataset.ts),event?.shiftKey);return true;}
  if(action==='clear-selection'){state.selected.clear();state.anchor=null;updateSelection();return true;}
- if(action==='book-selection'){const slots=validateSelection(d,me(),[...state.selected],Date.now(),state.instrument);modal(t('新增預約','New booking'),`<p>${esc(instrument().name)} · ${methodLabel(bookingMethod(d,me().id,state.instrument))} · ${certLabel(qualification(d,me().id,state.instrument))}</p>${d.lab_accounts?.some(a=>a.custodian_id===me().id)?field(t('預約歸屬','Book for'),`<select name="lab_account_id">${options([['',t('個人預約','Personal booking')],...d.lab_accounts.filter(a=>a.custodian_id===me().id).map(a=>[a.id,a.name])],'')}</select>`):''}<div class="selection-review">${slots.map(b=>`<p>${esc(range(b))}</p>`).join('')}</div>${field(t('量測內容','Measurement details'),'<textarea name="purpose" maxlength="2000" required></textarea>')}<p class="note">${manager(me())?t('送出後立即預約。','Confirmed on submission.'):t('送出後交由實驗室管理者審核。','Your lab manager will review this request.')}</p>`,async f=>{await run('create_bookings',{instrument_id:state.instrument,booking_method:bookingMethod(d,me().id,state.instrument),slots,lab_account_id:f.get('lab_account_id'),purpose:f.get('purpose')});state.selected.clear();});return true;}
+ if(action==='book-selection'){const instrument_id=state.instrument,slots=validateSelection(d,me(),[...state.selected],Date.now(),instrument_id);modal(t('新增預約','New booking'),`<p>${esc(instrument().name)} · ${methodLabel(bookingMethod(d,me().id,state.instrument))} · ${certLabel(qualification(d,me().id,state.instrument))}</p>${d.lab_accounts?.some(a=>a.custodian_id===me().id)?field(t('預約歸屬','Book for'),`<select name="lab_account_id">${options([['',t('個人預約','Personal booking')],...d.lab_accounts.filter(a=>a.custodian_id===me().id).map(a=>[a.id,a.name])],'')}</select>`):''}<div class="selection-review">${slots.map(b=>`<p>${esc(range(b))}</p>`).join('')}</div>${field(t('量測內容','Measurement details'),'<textarea name="purpose" maxlength="2000" required></textarea>')}<p class="note">${manager(me())?t('送出後立即預約。','Confirmed on submission.'):t('送出後交由實驗室管理者審核。','Your lab manager will review this request.')}</p>`,async f=>{await run('create_bookings',{instrument_id,booking_method:bookingMethod(d,me().id,instrument_id),slots,lab_account_id:f.get('lab_account_id'),purpose:f.get('purpose')});state.selected.clear();});return true;}
  if(action==='probe-detail'){const p=d.probes.find(p=>p.id===id);modal(`${esc(p.slot)} · ${esc(p.serial)}`,probeCard(p));return true;}
  if(action==='afm-opening'){
   const item=instrumentFor(d,id);if(!item||usesPreferences(item))throw Error('invalid_booking_mode');

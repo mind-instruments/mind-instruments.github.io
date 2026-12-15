@@ -17,6 +17,7 @@ export const errors = {
  box_restricted:['此針盒限指定人員領用','Only designated users may sign out probes from this box.'],
  price_pending:['尚未設定單價，請洽管理者。','Contact the manager to set the price.'],
  invalid_booking_mode:['請確認儀器的預約方式，重新整理後再操作。','Check the instrument booking method and refresh.'],
+ booking_mode_changed:['預約方式已變更，這次操作未送出。請關閉視窗並重新整理，核對時段後再操作。','Booking method changed. Nothing was saved. Close this window, reload, and review the schedule before continuing.'],
  confirm_booking_mode:['請先確認預約方式變更。','Confirm the booking method change first.'],
  pld_week_only:['這台儀器採志願登記，請從每週預約選取時段。','Use weekly preferences to book this instrument.'],
  pld_resolve_assigned:['請先調整該成員或深夜時段已分配的格子。','Reassign the affected blocks first.'],
