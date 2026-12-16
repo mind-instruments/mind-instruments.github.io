@@ -61,7 +61,7 @@ export function selectableInstruments(d,user,management=false,now=Date.now()){
  if(!enabled(user,now)||user.blacklisted_at)return [];
  return d.instruments.filter(instrument=>{
   if(management&&instrumentAdmin(user,instrument))return true;
-  if(user.role==='user'&&!user.can_book)return false;
+  if(!['system_admin','lab_manager'].includes(user.role)&&!user.can_book)return false;
   return !!currentBookingCertification(d,user.id,instrument.id,now);
  });
 }

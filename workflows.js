@@ -1,4 +1,5 @@
 import {boxSlots,checkShape,reconcileBox} from './box-inventory.js';
+import {setBoxAccess} from './box-access.js';
 import {upgradeHandovers} from './handover.js';
 import {applyProbeModel,bindProbeModel,probeFields,visibleProbeModels} from './probe-models.js';
 // Shared workflow rules. Every mutation runs on a cloned, server-owned snapshot.
@@ -52,6 +53,7 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
     rows,columns,capacity,unit_price:a.price??null,price_pending:a.price==null,status:draft?'draft':'published',...(!draft&&{published_at:stamp}),revision:1,
     ordered_quantity:ordered,received_quantity:0,default_grants:[],created_by:u.id,created_at:stamp,
     ...probeFields(a),...metadata({...model,...a}),...probeFields({...model,...a},['supplier_phone'])};
+  setBoxAccess(d,u,t,a);
   if(model)bindProbeModel(d,t,model);
   const positions=a.occupied_slots;
   if(positions!==undefined)need(Array.isArray(positions)&&positions.length===quantity&&new Set(positions).size===quantity&&positions.every(s=>boxSlots(t).includes(s)));
@@ -61,6 +63,7 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
   const t=find(d.probe_tables,a.id);need(owns(u,t.lab_id),'forbidden');need(a.revision===t.revision,'stale_request');
   if(action==='edit_probe_table'){
     need(clean(a.name,100));
+    setBoxAccess(d,u,t,a);
     if(a.price!==undefined){
       need(Number.isFinite(a.price)&&a.price>=0,'invalid_price');
       for(const p of d.probes.filter(p=>p.table_id===t.id&&p.price_pending)){p.price=a.price;delete p.price_pending;}
@@ -78,6 +81,7 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
   }
   if(action==='publish_probe_table'){t.status='published';t.published_at??=stamp;}
   if(action==='receive_probe_table')receive(t,a.quantity,a.price,t.prefix||'ITEM');
+  if(action==='table_permissions'&&t.take_access)throw Error('box_restricted');
   if(action==='table_permissions'&&a.mode!==undefined){
    need(['original','restricted'].includes(a.mode));
    if(a.mode==='original')delete t.allowed_signers;
@@ -97,11 +101,12 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
  case 'stock_adjustment':{
   const p=find(d.probes,a.id);need(owns(u,p.lab_id),'forbidden');need(clean(a.reason),'reason_required');need(p.status!=='in_use','probe_unavailable');const before=structuredClone(p);
   if(a.kind==='lost'){need(p.status!=='retired');p.status='retired';p.condition='damaged';}
-  else if(a.kind==='transfer'){for(const usage of d.usages.filter(x=>x.probe_id===p.id)){usage.lab_id??=p.lab_id;usage.instrument_id??=p.instrument_id;usage.model??=p.model;}const t=find(d.probe_tables,a.table_id);need(owns(u,t.lab_id),'forbidden');need(t.instrument_id===p.instrument_id&&t.model===p.model);need(boxSlots(t).includes(a.slot));need(!d.probes.some(x=>x.id!==p.id&&x.table_id===t.id&&x.slot===a.slot&&x.status!=='retired'),'duplicate_probe');Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:[...t.default_grants]});}
+  else if(a.kind==='transfer'){for(const usage of d.usages.filter(x=>x.probe_id===p.id)){usage.lab_id??=p.lab_id;usage.instrument_id??=p.instrument_id;usage.model??=p.model;}const t=find(d.probe_tables,a.table_id);need(owns(u,t.lab_id),'forbidden');need(t.instrument_id===p.instrument_id&&t.model===p.model);need(boxSlots(t).includes(a.slot));need(!d.probes.some(x=>x.id!==p.id&&x.table_id===t.id&&x.slot===a.slot&&x.status!=='retired'),'duplicate_probe');if(p.lab_id!==t.lab_id){delete p.view_access;delete p.take_access;}
+   Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:[...t.default_grants]});}
   else need(false);movement(p,a.kind,a.reason,before);return p;
  }
  case 'correct_probe':{
-  const p=find(d.probes,a.id),target=find(d.probes,a.target_id);need(owns(u,p.lab_id)&&owns(u,target.lab_id),'forbidden');need(d.probe_tables.some(t=>t.id===target.table_id&&t.status==='published'),'table_required');need(listedForBox(d.probe_tables.find(t=>t.id===target.table_id),p.holder),'box_restricted');need(p.status==='in_use'&&target.status==='available'&&target.condition==='good'&&!target.holder&&p.lab_id===target.lab_id&&p.instrument_id===target.instrument_id,'probe_unavailable');need(clean(a.reason),'reason_required');const usage=d.usages.find(x=>x.probe_id===p.id&&!x.returned_at);need(usage);const before=structuredClone(p);usage.returned_at=stamp;usage.correction_reason=clean(a.reason);usage.corrected_by=u.id;d.usages.push({id:id(),probe_id:target.id,user_id:p.holder,actor_id:u.id,taken_at:usage.taken_at,recorded_at:stamp,corrects:usage.id,instrument_id:target.instrument_id,lab_id:target.lab_id,model:target.model,returned_at:null});target.holder=p.holder;target.status='in_use';p.holder=null;p.status='available';movement(p,'correction',a.reason,before);movement(target,'correction',a.reason,null);return p;
+  const p=find(d.probes,a.id),target=find(d.probes,a.target_id);need(owns(u,p.lab_id)&&owns(u,target.lab_id),'forbidden');need(d.probe_tables.some(t=>t.id===target.table_id&&t.status==='published'),'table_required');need(listedForBox(d.probe_tables.find(t=>t.id===target.table_id),p.holder,target),'box_restricted');need(p.status==='in_use'&&target.status==='available'&&target.condition==='good'&&!target.holder&&p.lab_id===target.lab_id&&p.instrument_id===target.instrument_id,'probe_unavailable');need(clean(a.reason),'reason_required');const usage=d.usages.find(x=>x.probe_id===p.id&&!x.returned_at);need(usage);const before=structuredClone(p);usage.returned_at=stamp;usage.correction_reason=clean(a.reason);usage.corrected_by=u.id;d.usages.push({id:id(),probe_id:target.id,user_id:p.holder,actor_id:u.id,taken_at:usage.taken_at,recorded_at:stamp,corrects:usage.id,instrument_id:target.instrument_id,lab_id:target.lab_id,model:target.model,returned_at:null});target.holder=p.holder;target.status='in_use';p.holder=null;p.status='available';movement(p,'correction',a.reason,before);movement(target,'correction',a.reason,null);return p;
  }
  case 'assign_operator':{
   const b=find(d.bookings,a.id),operator=find(d.users,a.operator_id);need(owns(u,b.lab_id),'forbidden');need(b.booking_method==='assisted'&&['pending','booked'].includes(b.status));need(operator.status==='approved'&&d.certifications.some(c=>c.user_id===operator.id&&c.instrument_id===b.instrument_id&&c.level==='advanced'),'instrument_access');b.operator_id=operator.id;return b;

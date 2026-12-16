@@ -1,9 +1,10 @@
 import {pldCommand,pldSnapshot,reconcilePld,pausedHolds,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
+import {boxInventory,canTakeItem,canViewItem,listedForBox,purchaseAllowed,setBoxAccess,filterBoxHistory} from './box-access.js';
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
 import {validTimestamp} from './dates.js';
-import {validatePlanningSlot,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,canApprove,certificationValid,reserveRequiredAccessories} from './planning-core.js';
+import {validatePlanningSlot,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,certificationValid,reserveRequiredAccessories} from './planning-core.js';
 import {applyPlanning,previewPlanning,reconcilePlanning} from './planning-actions.js';
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
 import {applyWorkflow, slotsFor} from './workflows.js';
@@ -12,9 +13,10 @@ import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrum
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
+import {moveUnit,unitChange} from './unit-change.js';
 export const system = u => u?.role === 'system_admin';
 export const manager = u => ['system_admin', 'lab_manager'].includes(u?.role);
-export const manages = (u, target) => system(u) || (u?.role === 'lab_manager' && target?.lab_id === u.lab_id && target.role === 'user');
+export const manages = (u, target) => system(u) || (u?.role === 'lab_manager' && target?.lab_id === u.lab_id && ['user','instrument_manager'].includes(target.role));
 export const labAccess = (u, lab) => system(u) || (u?.role === 'lab_manager' && lab === u.lab_id);
 export const occupied = b => ['booked', 'checked_in'].includes(b.status);
 const fail = code => { throw new Error(code); };
@@ -108,33 +110,32 @@ export function validateSlot(d, user, start, end, now, exclude, extension = fals
   if(!extra.skipAvailability&&!usesPreferences(target))need(!pausedHolds(d,instrumentId).some(h=>Date.parse(h.expires_at)>now&&s<Date.parse(h.end)&&e>Date.parse(h.start)),'waitlist_hold');
   validatePlanningSlot(d,user,start,end,now,exclude,instrumentId,extra);
 }
-export const listedForBox=(table,id)=>table?.allowed_signers===undefined||table.allowed_signers.includes(id);
-export function canSign(d, user, p,now=Date.now()) {
- const table=d.probe_tables?.find(t=>t.id===p.table_id);
- if(!table||table.status==='draft'||!listedForBox(table,user.id))return false;
- return active(user,now) && (manager(user) || user.can_take) && p.lab_id != null && (system(user) || (user.lab_id === p.lab_id && (manager(user) || p.grants.includes(user.id)))); }
+export {listedForBox};
+export function canSign(d,user,p,now=Date.now()){
+ return canTakeItem(d.probe_tables?.find(t=>t.id===p.table_id),user,p,now);
+}
 export function snapshot(d, id, calendarMode = 'simulated') {
   d=upgradeData(structuredClone(d));
   const u = d.users.find(x => x.id === id); need(u && !u.blacklisted_at, 'login_required');
+  const inventory=boxInventory(d,u);
   const ownOrManaged = x => x.user_id === id || x.operator_id === id || (active(u) && labAccess(u, x.lab_id));
+  const usersById=new Map(d.users.map(x=>[x.id,x]));
+  const certificationAccess=(targetId,instrumentId)=>targetId===id||(active(u)&&mayCertify(u,usersById.get(targetId),instrumentId));
+  const certifier=active(u)&&u.role==='instrument_manager'&&u.managed_instrument_ids?.length;
   const result = {
     pld:pldSnapshot(d,u),
     probe_models:active(u)?visibleProbeModels(d,u):[],
-    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>c.user_id===id||active(u)&&manages(u,d.users.find(x=>x.id===c.user_id))), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:afmSundayTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
-    users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;const {blacklist_history,blacklist_reason,blacklisted_by,...visible}=x;return visible;}),
+    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:afmSundayTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
+    ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
+    users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
-    probe_tables: (d.probe_tables || []).filter(t => (t.status!=='draft'||active(u)&&labAccess(u,t.lab_id)) && (active(u) && (system(u) || !t.lab_id || t.lab_id === u.lab_id) || d.probes.some(p => p.table_id === t.id && p.holder === id))).map(t=>{
-      if(active(u)&&labAccess(u,t.lab_id))return t;
-      const safe={...t,default_grants:(t.default_grants||[]).filter(x=>x===id)};
-      if(t.allowed_signers)safe.allowed_signers=t.allowed_signers.filter(x=>x===id);
-      return safe;
-    }),
+    ...inventory,
     // Occupancy is shared. Private fields and identities are not.
     bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => (ownOrManaged(b)||historyAccess(d,u,'bookings',b.id)) ? { ...b } : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
-    probes: d.probes.filter(p => (d.probe_tables.find(t=>t.id===p.table_id)?.status!=='draft'||active(u)&&labAccess(u,p.lab_id)) && ( p.holder === id || (active(u) && (system(u) || !p.lab_id || p.lab_id === u.lab_id)))).map(p => ({ ...p, grants: manager(u) ? p.grants : p.grants.filter(x => x === id) })),
+    // A filtered inventory must not leak hidden probes through pending requests.
     purchases: d.purchases.filter(ownOrManaged), extensions: d.extensions.filter(ownOrManaged),
     usages: d.usages.filter(x => x.user_id === id || (active(u) && labAccess(u, x.lab_id ?? d.probes.find(p=>p.id===x.probe_id)?.lab_id))),
-    audit: d.audit.filter(x => (system(u)||x.action!=='set_blacklist')&&(x.actor_id === id || x.user_id === id || (active(u) && labAccess(u, x.lab_id)))),
+    audit: d.audit.filter(x => (!['set_certifications','certification_validity'].includes(x.action)||certificationAccess(x.user_id,x.instrument_id||d.certifications.find(c=>c.id===x.entity_id)?.instrument_id))&&(system(u)||x.action!=='set_blacklist')&&(x.actor_id === id || x.user_id === id || (active(u) && labAccess(u, x.lab_id)))),
     ...handoverSnapshot(d,u),...planningSnapshot(d,u),notification_rules:d.notification_rules,
     attendance_requests:d.attendance_requests.filter(ownOrManaged),
     stock_movements:d.stock_movements.filter(x=>active(u)&&labAccess(u,x.lab_id)),
@@ -142,6 +143,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     calendar_jobs: active(u) && system(u) ? d.calendar_jobs : []
   };
   result.waitlist_holds.push(...pausedHolds(d));
+  filterBoxHistory(d,result,u);
   return structuredClone(result);
 }
 function queueCalendar(d, b, mode, now) {
@@ -178,14 +180,15 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   const booking = () => find(d.bookings, a.id);
   const ownerOrManager = b => b.user_id === u.id || active(u, now) && manages(u, find(d.users, b.user_id));
   const approveBooking = b => { const t = find(d.users, b.user_id); need(canApprove(d,u,b,now) && b.status === 'pending', 'forbidden');need(now<+new Date(b.approval_deadline||b.start),'approval_deadline'); validateSlot(d, t, b.start, b.end, now, b.id,false,resourceId(b));checkMethod(b);reserveRequiredAccessories(d,b); Object.assign(b, { status: 'booked', approved_by: u.id, responsible_id: u.id, approved_at: stamp, pricing:priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate),hourly_rate: priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate).amount }); queueCalendar(d, b, calendarMode, stamp); };
-  const approvePurchase = p => { const t = find(d.users, p.user_id), item = find(d.probes, p.probe_id); need(active(t), 'inactive'); need(p.status === 'pending' && (!item.lab_id) && item.status === 'available' && (!item.condition||item.condition==='good') && d.probe_tables.find(t=>t.id===item.table_id)?.status==='published', 'stock_unavailable'); Object.assign(item, { lab_id: p.lab_id, grants: [...new Set([...item.grants, t.id])] }); Object.assign(p, { status: 'approved', approved_by: u.id, approved_at: stamp, pricing:priced(d,t,item.price,'probe'),price: priced(d,t,item.price,'probe').amount }); for(const other of d.purchases.filter(x=>x.id!==p.id&&x.probe_id===p.probe_id&&x.status==='pending'))Object.assign(other,{status:'unavailable',reason:'stock_unavailable'}); };
+  const approvePurchase = p => { const t = find(d.users, p.user_id), item = find(d.probes, p.probe_id); need(active(t,now), 'inactive'); need(t.lab_id===p.lab_id,'wrong_lab'); need(purchaseAllowed(d,d.probe_tables.find(b=>b.id===item.table_id),t,now,item),'box_restricted'); need(p.status === 'pending' && (!item.lab_id) && item.status === 'available' && (!item.condition||item.condition==='good') && d.probe_tables.find(t=>t.id===item.table_id)?.status==='published', 'stock_unavailable'); Object.assign(item, { lab_id: p.lab_id, grants: [...new Set([...item.grants, t.id])] }); Object.assign(p, { status: 'approved', approved_by: u.id, approved_at: stamp, pricing:priced(d,t,item.price,'probe'),price: priced(d,t,item.price,'probe').amount }); for(const other of d.purchases.filter(x=>x.id!==p.id&&x.probe_id===p.probe_id&&x.status==='pending'))Object.assign(other,{status:'unavailable',reason:'stock_unavailable'}); };
   if(action.startsWith('pld_'))return {data:d,result:pldCommand(d,u,action,a,now,{rulesFor,queueCalendar,calendarMode})};
   const planningContext={command,validateSlot,queueCalendar,calendarMode};
-  const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode,listedForBox})||applyWorkflow(d,u,action,a,now,listedForBox);
+  const listedMember=(table,id,p)=>listedForBox(table,id,d.users.find(x=>x.id===id),p);
+  const workflow=applyPlanning(d,u,action,a,now,planningContext)||applyHandover(d,u,action,a,now,{validateSlot,bookingMethod,queueCalendar,calendarMode,listedForBox:listedMember})||applyWorkflow(d,u,action,a,now,listedMember);
   if(action==='certification_validity'&&workflow?.after?.instrument_id){
     updateCertifiedOffers(source,d,new Set([workflow.user_id]),now,workflow.after.instrument_id);
   }
-  if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
+  if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,...(action==='certification_validity'?{instrument_id:workflow.after.instrument_id}:{}),actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
     case 'create_bookings': {
       need(Array.isArray(a.slots) && a.slots.length > 0 && a.slots.length <= 36, 'invalid_selection');
@@ -228,11 +231,12 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       if (action === 'approve_extension') { need(b.end === x.original_end, 'stale_request'); validateSlot(d, subject, b.start, x.end, now, b.id, true,resourceId(b));checkMethod(b); b.end = x.end;reserveRequiredAccessories(d,b); queueCalendar(d, b, calendarMode, stamp); x.status = 'approved'; } else { need(text(a.reason), 'reason_required'); x.status = 'rejected'; x.reason = text(a.reason); }
       Object.assign(x, { approved_by: u.id, reviewed_at: stamp }); entity = x; break;
     }
-    case 'purchase_probe': { const p = find(d.probes, a.probe_id);need(!p.price_pending,'price_pending'); need(!p.lab_id && p.status === 'available' && (!p.condition||p.condition==='good') && d.probe_tables.find(t=>t.id===p.table_id)?.status==='published', 'stock_unavailable'); need(!d.purchases.some(x => x.user_id === u.id && x.probe_id === p.id && x.status === 'pending'), 'duplicate_request'); const x = { id: uid(), probe_id: p.id, user_id: u.id, lab_id: u.lab_id, status: 'pending', created_at: stamp, pricing:priced(d,u,p.price,'probe'),price: priced(d,u,p.price,'probe').amount }; d.purchases.push(x); if (manager(u)) approvePurchase(x); entity = x; break; }
+    case 'purchase_probe': { const p = find(d.probes, a.probe_id);need(purchaseAllowed(d,d.probe_tables.find(b=>b.id===p.table_id),u,now,p),'box_restricted');need(!p.price_pending,'price_pending'); need(!p.lab_id && p.status === 'available' && (!p.condition||p.condition==='good') && d.probe_tables.find(t=>t.id===p.table_id)?.status==='published', 'stock_unavailable'); need(!d.purchases.some(x => x.user_id === u.id && x.probe_id === p.id && x.status === 'pending'), 'duplicate_request'); const x = { id: uid(), probe_id: p.id, user_id: u.id, lab_id: u.lab_id, status: 'pending', created_at: stamp, pricing:priced(d,u,p.price,'probe'),price: priced(d,u,p.price,'probe').amount }; d.purchases.push(x); if (manager(u)) approvePurchase(x); entity = x; break; }
     case 'approve_purchase': case 'reject_purchase': { const x = find(d.purchases, a.id); subject = find(d.users, x.user_id); need(manages(u, subject) && x.status === 'pending', 'forbidden'); if (action === 'approve_purchase') approvePurchase(x); else { need(text(a.reason), 'reason_required'); Object.assign(x, { status: 'rejected', reason: text(a.reason), reviewed_at: stamp, reviewed_by: u.id }); } entity = x; break; }
     case 'sign_probe': {
-      const p = find(d.probes, a.id), t = find(d.users, a.user_id); need(d.probe_tables?.some(table => table.id === p.table_id && table.status !== 'draft'), 'table_required'); need(t.id === u.id || manages(u, t), 'forbidden'); need(listedForBox(d.probe_tables.find(table=>table.id===p.table_id),t.id),'box_restricted');
+      const p = find(d.probes, a.id), t = find(d.users, a.user_id); need(d.probe_tables?.some(table => table.id === p.table_id && table.status !== 'draft'), 'table_required'); need(t.id === u.id || manages(u, t), 'forbidden'); need(listedForBox(d.probe_tables.find(table=>table.id===p.table_id),t.id,t,p),'box_restricted');
       need(canSign(d, t, p,now), 'probe_permission');
+      need(t.id===u.id||canViewItem(d.probe_tables.find(b=>b.id===p.table_id),u,p,now),'forbidden');
       need(p.status==='available'&&!p.holder&&(!p.condition||p.condition==='good'),'probe_unavailable');
       Object.assign(p, { holder: t.id, status: 'in_use' }); d.usages.push({ id: uid(), probe_id: p.id, user_id: t.id, actor_id: u.id, taken_at: stamp, instrument_id:p.instrument_id,lab_id:p.lab_id,model:p.model,returned_at: null }); entity = p; subject = t; break;
     }
@@ -244,13 +248,23 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       entity = p; detail.condition = a.condition; break;
     }
     case 'review_probe': { const p = find(d.probes, a.id); need(labAccess(u, p.lab_id) && p.status === 'inspection', 'forbidden'); need(text(a.notes), 'notes_required'); p.status = a.retire ? 'retired' : 'available'; p.condition = a.retire ? 'damaged' : 'good'; entity = p; detail.notes = text(a.notes); break; }
-    case 'probe_permissions': { const p = find(d.probes, a.id); need(labAccess(u, p.lab_id), 'forbidden'); need(Array.isArray(a.user_ids), 'invalid_input'); for (const id of a.user_ids) { const t = find(d.users, id); need(t.lab_id === p.lab_id, 'wrong_lab'); } p.grants = [...new Set(a.user_ids)]; entity = p; detail.grants = p.grants; break; }
-    case 'add_probe': { need(manager(u), 'forbidden'); const table = find(d.probe_tables || [], a.table_id); need(labAccess(u, table.lab_id), 'forbidden'); need(boxSlots(table).includes(a.slot) && text(a.serial, 80) && text(a.model, 100)===table.model, 'invalid_input'); need(Number.isFinite(a.price) && a.price >= 0, 'invalid_price'); const lab = table.lab_id; need(!d.probes.some(p => p.serial === text(a.serial, 80) || p.table_id === table.id && p.slot === a.slot && p.status !== 'retired'), 'duplicate_probe'); entity = { id: uid(), table_id: table.id,instrument_id:table.instrument_id, serial: text(a.serial, 80), model: text(a.model, 100), slot: a.slot, price: a.price, lab_id: lab, grants: [...(table.default_grants||[])], status: 'available', condition: 'good', holder: null }; const replacement=d.probes.some(p=>p.table_id===table.id&&p.slot===a.slot&&p.status==='retired');if(replacement)table.replacement_quantity=(table.replacement_quantity||0)+1;else{table.received_quantity++;table.ordered_quantity=Math.max(table.ordered_quantity,table.received_quantity);}d.probes.push(entity); d.stock_movements.push({id:uid(),probe_id:entity.id,table_id:table.id,type:replacement?'replacement':'receipt',actor_id:u.id,lab_id:lab,created_at:new Date(now).toISOString(),before:null,after:structuredClone(entity)}); table.revision++; break; }
+    case 'probe_permissions': {
+      const p=find(d.probes,a.id);need(labAccess(u,p.lab_id),'forbidden');
+      const table=find(d.probe_tables,p.table_id);
+      need(a.revision===undefined||a.revision===table.revision,'stale_request');
+      if(a.view_access!==undefined||a.take_access!==undefined){
+        need(a.revision===table.revision,'stale_request');
+        setBoxAccess(d,u,p,a);
+        table.revision++;
+        if(a.user_ids===undefined){entity=p;break;}
+      }
+      need(Array.isArray(a.user_ids),'invalid_input'); for (const id of a.user_ids) { const t = find(d.users, id); need(t.lab_id === p.lab_id, 'wrong_lab'); } p.grants = [...new Set(a.user_ids)]; entity = p; detail.grants = p.grants; break; }
+    case 'add_probe': { need(manager(u), 'forbidden'); const table = find(d.probe_tables || [], a.table_id); need(labAccess(u, table.lab_id), 'forbidden'); need(boxSlots(table).includes(a.slot) && text(a.serial, 80) && text(a.model, 100)===table.model, 'invalid_input'); need(Number.isFinite(a.price) && a.price >= 0, 'invalid_price'); const lab = table.lab_id; need(!d.probes.some(p => p.serial === text(a.serial, 80) || p.table_id === table.id && p.slot === a.slot && p.status !== 'retired'), 'duplicate_probe'); entity = { id: uid(), table_id: table.id,instrument_id:table.instrument_id, serial: text(a.serial, 80), model: text(a.model, 100), slot: a.slot, price: a.price, lab_id: lab, grants: [...(table.default_grants||[])], status: 'available', condition: 'good', holder: null }; setBoxAccess(d,u,entity,a);const replacement=d.probes.some(p=>p.table_id===table.id&&p.slot===a.slot&&p.status==='retired');if(replacement)table.replacement_quantity=(table.replacement_quantity||0)+1;else{table.received_quantity++;table.ordered_quantity=Math.max(table.ordered_quantity,table.received_quantity);}d.probes.push(entity); d.stock_movements.push({id:uid(),probe_id:entity.id,table_id:table.id,type:replacement?'replacement':'receipt',actor_id:u.id,lab_id:lab,created_at:new Date(now).toISOString(),before:null,after:structuredClone(entity)}); table.revision++; break; }
     case 'set_certifications': {
-      need(manager(u),'forbidden');need(Array.isArray(a.changes)&&a.changes.length>0&&a.changes.length<=500,'invalid_input');
+      need(manager(u)||u.role==='instrument_manager','forbidden');need(Array.isArray(a.changes)&&a.changes.length>0&&a.changes.length<=500,'invalid_input');
       const seen=new Set(),results=[];
       for(const change of a.changes){
-        const target=find(d.users,change.user_id);need(manages(u,target),'forbidden');find(d.instruments,change.instrument_id);
+        const target=find(d.users,change.user_id);need(mayCertify(u,target,change.instrument_id),'forbidden');find(d.instruments,change.instrument_id);
         need(certificationLevels.includes(change.level),'invalid_input');
         const key=JSON.stringify([target.id,change.instrument_id]);need(!seen.has(key),'invalid_input');seen.add(key);
         const previous=certificationFor(d,target.id,change.instrument_id);need(change.revision===(previous?.revision||0),'certification_stale');
@@ -279,6 +293,9 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       detail={before:item.sunday_opening,after:a.time};item.sunday_opening=a.time;item.mode_revision++;
       entity={id:item.id,instrument_id:item.id,time:a.time};break;
     }
+    case 'request_lab_change': case 'withdraw_lab_change': case 'review_lab_change': {
+      ({entity,subject,detail}=unitChange(d,u,action,a,stamp));break;
+    }
     case 'rename_self': {
       need(a.id===undefined||a.id===u.id,'forbidden');
       const name=cleanName(a.name);
@@ -293,7 +310,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         const name=labName(d,a.name,lab.id);detail={before:lab.name,after:name};lab.name=name;
       }else{
         need(a.confirm===true,'confirmation_required');
-        need(lab.id!=='center'&&!d.users.some(x=>x.lab_id===lab.id),'lab_in_use');
+        need(lab.id!=='center'&&!d.users.some(x=>x.lab_id===lab.id||x.requested_lab_id===lab.id),'lab_in_use');
         need(![...d.bookings,...d.purchases,...d.extensions,...d.attendance_requests].some(x=>x.lab_id===lab.id&&x.status==='pending'),'lab_in_use');
         lab.deleted_at=stamp;lab.deleted_by=u.id;detail={name:lab.name};
       }
@@ -307,6 +324,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       const t = find(d.users, a.id); need(t.id !== u.id && manages(u, t), 'forbidden'); need(['approved', 'disabled', 'pending'].includes(a.status) && ['basic', 'advanced'].includes(a.level), 'invalid_input');
       need(!t.blacklisted_at,'blacklisted');
       const before = { ...t };
+      if(a.expected_lab_id!==undefined)need(t.lab_id===a.expected_lab_id,'stale_request');
       if(a.requested_lab_name!==undefined)need(t.requested_lab_name===a.requested_lab_name,'stale_request');
       if(t.requested_lab_name){
         need(system(u),'forbidden');
@@ -322,10 +340,19 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
           a={...a,lab_id:null,can_book:false,can_take:false};
         }
       }
-      if (system(u)) { need(['system_admin', 'lab_manager', 'user'].includes(a.role), 'invalid_input'); if (a.lab_id) need(!find(d.labs, a.lab_id).deleted_at,'lab_unavailable'); need(!a.lab_id || a.lab_id === t.lab_id || (!d.probes.some(p => p.holder === t.id) && !d.bookings.some(b => b.user_id === t.id && (occupied(b) || b.status === 'pending')) && !d.purchases.some(p => p.user_id === t.id && p.status === 'pending') && !d.lab_accounts.some(x=>x.custodian_id===t.id&&x.status==='active') && !d.handovers.some(h=>[h.from_id,h.to_id].includes(t.id)&&!['completed','cancelled'].includes(h.status))), 'open_assignments'); if(a.role!==t.role&&a.role==='user')for(const h of d.handovers.filter(h=>h.to_id===t.id&&!['completed','cancelled'].includes(h.status))){h.approved_by=null;h.approved_at=null;h.requires_approval=true;h.status=h.accepted_at?'awaiting_approval':'awaiting_acceptance';h.revision++;}
-      t.role = a.role; t.lab_id = a.lab_id || t.lab_id; if (t.role === 'lab_manager') { t.certified_by = u.id; t.certified_at = stamp; } }
-      else need(!a.role || a.role === t.role, 'forbidden');
-      Object.assign(t, { status: a.status, level: a.level, can_book: Boolean(a.can_book), can_take: Boolean(a.can_take) }); if (a.status === 'approved') t.suspended_until = null; entity = t; subject = t; detail = { before, after: { ...t } }; break;
+      if (system(u)) { need(['system_admin', 'lab_manager', 'instrument_manager', 'user'].includes(a.role), 'invalid_input'); moveUnit(d,t,a.lab_id); if(a.role!==t.role&&['user','instrument_manager'].includes(a.role))for(const h of d.handovers.filter(h=>h.to_id===t.id&&!['completed','cancelled'].includes(h.status))){h.approved_by=null;h.approved_at=null;h.requires_approval=true;h.status=h.accepted_at?'awaiting_approval':'awaiting_acceptance';h.revision++;}
+      const assigned=t.managed_instrument_ids||[];
+      if(a.expected_managed_instrument_ids!==undefined)need(JSON.stringify(assigned)===JSON.stringify(a.expected_managed_instrument_ids),'instrument_scope_changed');
+      if(a.role==='instrument_manager'){
+        const ids=a.managed_instrument_ids;
+        need(Array.isArray(ids)&&ids.length>0,'managed_instruments_required');
+        need(ids.length<=d.instruments.length&&new Set(ids).size===ids.length&&ids.every(id=>d.instruments.some(i=>i.id===id)),'invalid_input');
+        t.managed_instrument_ids=[...ids];
+      }else delete t.managed_instrument_ids;
+      if(manager(t)&&!['system_admin','lab_manager'].includes(a.role))for(const i of d.instruments)i.manager_ids=i.manager_ids.filter(id=>id!==t.id);
+      t.role = a.role; if (t.role === 'lab_manager') { t.certified_by = u.id; t.certified_at = stamp; } }
+      else need((!a.role || a.role === t.role)&&a.managed_instrument_ids===undefined, 'forbidden');
+      Object.assign(t, { status: a.status, level: a.level, can_book: a.can_book??t.can_book, can_take: a.can_take??t.can_take }); if(a.status==='approved'&&(before.status!=='approved'||(before.role===t.role&&JSON.stringify(before.managed_instrument_ids)===JSON.stringify(t.managed_instrument_ids))))t.suspended_until=null; entity = t; subject = t; detail = { before, after: { ...t } }; break;
     }
     case 'offboard_manager': {
       need(system(u),'forbidden');
@@ -361,6 +388,12 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   afterPlanningMutation(source,d,action,u,now);
   if(['update_rules','save_instrument','set_afm_opening'].includes(action))d.rule_history.push({at:stamp,before:{rules:structuredClone(source.rules),instruments:structuredClone(source.instruments||[])},after:{rules:structuredClone(d.rules),instruments:structuredClone(d.instruments)}});
   d.audit.unshift({ id: uid(), action,instrument_id:entity?.instrument_id||(action==='save_instrument'?entity.id:undefined), entity_id: entity?.id, actor_id: u.id, user_id: subject.id, lab_id: entity?.lab_id || subject.lab_id, created_at: stamp, detail });
+  // A sign-out/return receipt can be replayed after the box becomes hidden.
+  // It must never include authorization lists or private inventory details.
+  if(['sign_probe','return_probe','probe_condition'].includes(action)){
+   const {id,status,condition,holder}=entity;
+   return {data:d,result:{id,status,condition,holder}};
+  }
   return { data: d, result: structuredClone(entity) };
 }
 

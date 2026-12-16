@@ -1,5 +1,6 @@
 import {boxSlots,occupiedProbes,stockStamp} from './box-inventory.js';
 import {layoutFor} from './workflows.js';
+import {accessFields,bindAccessFields,accessArgs} from './box-access-ui.js';
 
 export const modelPhotoInput='<input type="file" name="model_image" accept="image/jpeg,image/png,image/webp">';
 export async function modelImage(file) {
@@ -28,6 +29,7 @@ export function boxEditor(c,box,{models,specFields,metadataFields,finishPhoto}) 
  const title=box?t('編輯針盒','Edit box'):t('建立並發佈針盒','Create and publish box');
  const body=field(t('針盒名稱','Box name'),`<input name="name" required maxlength="100" value="${esc(box?.name||'')}">`)+
    '<div class="form-grid">'+number('capacity',t('總格數','Total positions'),initial,1,520)+number('quantity',t('目前探針數量','Current probe count'),box?current.length:0,0,520)+'</div>'+
+   accessFields(c,box)+
    '<details><summary>'+t('排列與逐格設定','Layout and positions')+'</summary><div class="form-grid">'+
    number('rows',t('行數','Rows'),shapeInitial.rows,1,26)+number('columns',t('列數','Columns'),shapeInitial.columns,1,20)+'</div><div data-slot-grid class="inventory-grid"></div></details>'+
    '<div data-removal></div>'+modelBlock+'<details data-specs><summary>'+t('探針規格','Probe specifications')+'</summary><div class="form-grid">'+specFields(c,box||{})+'</div></details>'+
@@ -35,7 +37,8 @@ export function boxEditor(c,box,{models,specFields,metadataFields,finishPhoto}) 
    (!box&&c.system(c.me())?field(t('所屬單位','Owning lab'),`<select name="lab">${options([['',t('中心庫存','Center stock')],...c.d.labs.map(l=>[l.id,l.name])],'')}</select>`):'');
  let manualLayout=false,removed=[];
  modal(title,body,async f=>{
-  const args=Object.fromEntries(f);for(const k of ['photo','model_image','new_name','confirm','lab'])delete args[k];
+  const args=Object.fromEntries([...f].filter(([key])=>!/^(view|take)_access/.test(key)));
+  Object.assign(args,accessArgs(f,box));for(const k of ['photo','model_image','new_name','confirm','lab'])delete args[k];
   for(const k of ['capacity','quantity','rows','columns'])args[k]=Number(args[k]);
   if(args.price==='')delete args.price;else args.price=Number(args.price);
   args.occupied_slots=[...gridState];args.instrument_id=c.state.instrument;
@@ -46,6 +49,7 @@ export function boxEditor(c,box,{models,specFields,metadataFields,finishPhoto}) 
   else args.lab_id=f.get('lab');
   const saved=await c.run(box?'edit_probe_table':'add_probe_table',args);c.state.probeTable=saved.id;await finishPhoto(c,f.get('photo'),saved);
  });
+ bindAccessFields(c,box);
  const form=document.querySelector('#dialog form'),e=form.elements;
  const shape=()=>({rows:Number(e.rows.value),columns:Number(e.columns.value),capacity:Number(e.capacity.value)});
  function draw(){

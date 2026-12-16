@@ -9,6 +9,12 @@ export const validDay=calendarDay;
 export const enabled=(u,now=Date.now())=>u?.status==='approved'&&(!u.suspended_until||time(u.suspended_until)<=now);
 export const managesLab=(u,lab)=>u?.role==='system_admin'||u?.role==='lab_manager'&&u.lab_id===lab;
 export const managesInstrument=(d,u,id)=>u?.role==='system_admin'||u?.role==='lab_manager'&&d.instruments.find(i=>i.id===id)?.manager_ids.includes(u.id);
+// Certifying a user never grants authority over the instrument or its schedule.
+export const assignedCertifier=(u,id)=>u?.role==='instrument_manager'&&Array.isArray(u.managed_instrument_ids)&&u.managed_instrument_ids.includes(id);
+export const mayCertify=(u,target,id)=>u?.role==='system_admin'||(!!target&&u?.id!==target.id&&(
+ u?.role==='lab_manager'&&target.lab_id===u.lab_id&&['user','instrument_manager'].includes(target.role)||
+ assignedCertifier(u,id)&&!!target.lab_id&&!target.blacklisted_at
+));
 export const find=(xs,id)=>{const x=xs.find(x=>x.id===id);need(x,'not_found');return x;};
 export const overlaps=(s,e,a,b)=>time(s)<time(b)&&time(e)>time(a);
 export const committed=b=>['booked','checked_in'].includes(b.status);
@@ -20,7 +26,7 @@ export const policyFor=(d,id)=>({...defaults,...d.booking_policies?.[id]});
 export const dateException=(d,id,start)=>d.date_exceptions?.find(x=>x.instrument_id===id&&x.date===day(start)&&x.status==='active');
 export function certificationValid(c,start,end=start){return !!c&&c.level!=='none'&&(!c.valid_from||day(start)>=c.valid_from)&&(!c.valid_until||day(end)<=c.valid_until);}
 export function eligibleOperators(d,b,now=Date.now()){return d.users.filter(u=>enabled(u,now)&&d.certifications.some(c=>c.user_id===u.id&&c.instrument_id===b.instrument_id&&c.level==='advanced'&&certificationValid(c,b.start,time(b.end)-1)));}
-export function canApprove(d,u,b,now=Date.now()){if(b.user_id===u.id&&u.role==='user')return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));}
+export function canApprove(d,u,b,now=Date.now()){if(b.user_id===u.id&&!['system_admin','lab_manager'].includes(u.role))return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));}
 export function notice(d,userId,kind,key,message,now,extra={}){if(d.notices.some(x=>x.key===key&&x.user_id===userId&&x.kind===kind))return;const u=d.users.find(x=>x.id===userId);if(!u)return;d.notices.push({id:uid(),user_id:userId,lab_id:u.lab_id,kind,key,message,created_at:new Date(now).toISOString(),...extra});}
 export function notifyManagers(d,lab,kind,key,message,now){for(const u of d.users.filter(u=>enabled(u,now)&&managesLab(u,lab)))notice(d,u.id,kind,key,message,now);}
 export function bufferWindow(d,b){const p=policyFor(d,b.instrument_id);return [new Date(time(b.start)-(b.before_minutes??p.before_minutes)*60000).toISOString(),new Date(time(b.end)+(b.after_minutes??p.after_minutes)*60000).toISOString()];}
@@ -45,7 +51,7 @@ export function validatePlanningSlot(d,u,start,end,now,exclude,id,opts={}){
   const conflicts=personalConflicts(d,u,start,end,id,exclude,a.operator_id);if(conflicts.length&&p.person_conflict==='block'&&!exception(d,u,id,start,end,'personal_conflict'))need(false,'personal_conflict');
  }
  if(!opts.skipQuota)for(const q of d.quotas.filter(q=>q.status==='active'&&(!q.instrument_id||q.instrument_id===id)&&(q.scope==='lab'?q.subject_id===u.lab_id:q.subject_id===u.id))){const usage=quotaUsage(d,q,exclude),extra=monthHours(start,end,q.peak_only,q.peak_start,q.peak_end);for(const [m,h]of Object.entries(extra))need((usage[m]||0)+h<=q.hours+1e-8||exception(d,u,id,start,end,'quota'),'quota_exceeded');}
- if(!current&&u.role==='user'&&!opts.skipApproval)need(time(start)-p.approval_lead_minutes*60000>now,'approval_deadline');
+ if(!current&&!['system_admin','lab_manager'].includes(u.role)&&!opts.skipApproval)need(time(start)-p.approval_lead_minutes*60000>now,'approval_deadline');
 }
 export function assertAcknowledged(d,u,a){const p=policyFor(d,a.instrument_id);if(p.person_conflict==='warn'&&personalConflicts(d,u,a.start,a.end,a.instrument_id).length)need(a.acknowledge_conflicts,'personal_conflict_ack');}
 export function reserveRequiredAccessories(d,b){b.accessory_ids=[...new Set([...(b.accessory_ids||[]),...policyFor(d,b.instrument_id).required_accessory_ids])];}

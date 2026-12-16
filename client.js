@@ -10,7 +10,9 @@ export class Client {
  async request(path,body){
   let r;try{r=await fetch(this.endpoint(path),{method:body?'POST':'GET',credentials:this.external?'omit':'same-origin',headers:this.headers(),...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});}catch{throw Error('server_error');}
   if(r.status===204&&path.startsWith('snapshot?'))return {unchanged:true,checked:Number(r.headers.get('X-CNMM-Checked'))};
-  let data;try{data=await r.json();}catch{throw Error('server_error');}if(!r.ok){if(data.error==='session_changed'||data.error==='login_required'&&this.sessionContext)this.invalidateSession();if(data.error==='login_required'&&this.external)this.setToken(null);throw Error(data.error||'server_error');}if(this.external&&data.session_token){this.setToken(data.session_token);delete data.session_token;}return data;
+  let data;try{data=await r.json();}catch{throw Error('server_error');}if(!r.ok){if(data.error==='session_changed'||data.error==='login_required'&&this.sessionContext)this.invalidateSession();if(data.error==='login_required'&&this.external)this.setToken(null);const failure=Error(data.error||'server_error');
+   failure.rejectedContext=path==='command'&&r.status===409&&data.error==='session_changed';
+   throw failure;}if(this.external&&data.session_token){this.setToken(data.session_token);delete data.session_token;}return data;
  }
  async transition(path,body){if(this.authChanging)throw Error('session_changed');this.saved=null;const epoch=++this.sessionEpoch;this.sessionScope=null;this.identityKey=null;this.authChanging=true;this.channel?.postMessage({type:'changing'});if(['login','register','setup'].includes(path))this.setToken(null);try{const out=await this.request(path,body);if(epoch!==this.sessionEpoch)throw Error('session_changed');return out;}finally{if(path==='logout')this.setToken(null);this.sessionContext=null;this.authChanging=false;if(epoch===this.sessionEpoch)this.sessionEpoch++;this.channel?.postMessage({type:'changed'});}}
  async login(email,password){return this.transition('login',{email,password});}
@@ -50,16 +52,21 @@ export class Client {
     }
     this.saved={sync,value:d};
    }else this.saved=null;
-   this.sessionScope=(d.access?.testing?'test:':'real:')+d.me.id;this.identityKey=[this.sessionScope,d.me.role,d.me.lab_id].join('|');this.sessionContext=d.sessionContext||null;return d;}catch(e){if(epoch!==this.sessionEpoch||sequence!==this.snapshotSequence)throw Error('session_changed');throw e;}}
+   this.sessionScope=(d.access?.testing?'test:':'real:')+d.me.id;this.identityKey=[this.sessionScope,d.me.role,d.me.lab_id,...(d.me.role==='instrument_manager'?[JSON.stringify(d.me.managed_instrument_ids)]:[])].join('|');this.sessionContext=d.sessionContext||null;return d;}catch(e){if(epoch!==this.sessionEpoch||sequence!==this.snapshotSequence)throw Error('session_changed');throw e;}}
  pending(){if(!this.sessionScope)return null;try{return JSON.parse(sessionStorage.getItem('afm-pending-command:'+this.sessionScope)||'null');}catch{return null;}}
  clearPending(key){sessionStorage.removeItem(key);this.onPendingChange?.();}
  async mutate(action,args){
   if(this.authChanging||!this.sessionScope)throw Error('session_changed');const epoch=this.sessionEpoch,scope=this.sessionScope,identity=this.identityKey||scope,key='afm-pending-command:'+scope,payload={action,args},encoded=JSON.stringify(payload);let pending=this.pending();
   if(pending&&pending.encoded!==encoded){const prior=await this.request('command-status?request_id='+encodeURIComponent(pending.id));if(epoch!==this.sessionEpoch)throw Error('session_changed');if(!['completed','abandoned'].includes(prior.status))throw Error('pending_submission');pending=null;}
   if(pending&&pending.identity!==identity)throw Error('pending_context_changed');
-  if(!pending)pending={id:crypto.randomUUID(),encoded,identity};sessionStorage.setItem(key,JSON.stringify(pending));this.onPendingChange?.();
+  const firstAttempt=!pending;
+  if(!pending)pending={id:crypto.randomUUID(),encoded,identity};
+  const stored=JSON.stringify(pending);sessionStorage.setItem(key,stored);this.onPendingChange?.();
   try{const out=await this.request('command',{...payload,request_id:pending.id});if(epoch!==this.sessionEpoch)throw Error('session_changed');this.clearPending(key);return out;}
-  catch(e){if(epoch!==this.sessionEpoch)throw Error('session_changed');if(!['server_error','storage_unavailable','login_required','session_changed'].includes(e.message))this.clearPending(key);throw e.message==='server_error'?Error('submission_unconfirmed'):e;}
+  catch(e){
+   // A server rejection settles only a fresh request. Never discard a timed-out retry.
+   if(firstAttempt&&e.rejectedContext&&sessionStorage.getItem(key)===stored)this.clearPending(key);
+   if(epoch!==this.sessionEpoch)throw Error('session_changed');if(!['server_error','storage_unavailable','login_required','session_changed'].includes(e.message))this.clearPending(key);throw e.message==='server_error'?Error('submission_unconfirmed'):e;}
  }
  async recoverPending(){
   if(this.authChanging||!this.sessionScope)throw Error('session_changed');const epoch=this.sessionEpoch,pending=this.pending(),key='afm-pending-command:'+this.sessionScope;if(!pending)return {status:'none'};

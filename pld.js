@@ -26,7 +26,7 @@ const activeWeek=(d,w)=>usesPreferences(instrumentFor(d,scope(w)));
 const open=(w,s)=>s.part!==2||w.nights.includes(s.day);
 const count=(w,id)=>Object.values(w.assignments).filter(x=>x===id).length;
 const limit=(w,id)=>w.roster.find(r=>r.user_id===id)?.limit??0;
-const availableUser=(d,u,now)=>u?.status==='approved'&&!u.blacklisted_at&&(!u.suspended_until||Date.parse(u.suspended_until)<=now)&&(u.role!=='user'||u.can_book);
+const availableUser=(d,u,now)=>u?.status==='approved'&&!u.blacklisted_at&&(!u.suspended_until||Date.parse(u.suspended_until)<=now)&&(['system_admin','lab_manager'].includes(u.role)||u.can_book);
 function eligible(d,id,s,now,instrumentId){
  const u=d.users.find(u=>u.id===id),cert=currentBookingCertification(d,id,instrumentId,now);
  return availableUser(d,u,now)&&certificationValid(cert,s.start,stamp(Date.parse(s.end)-1))&&instrumentFor(d,instrumentId)?.status==='available';

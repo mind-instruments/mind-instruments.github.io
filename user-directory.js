@@ -1,6 +1,6 @@
 const DAY=24*60*60*1000;
 const countedStatuses=new Set(['booked','checked_in','completed','no_show']);
-const roleOrder={system_admin:0,lab_manager:1,user:2};
+const roleOrder={system_admin:0,lab_manager:1,instrument_manager:2,user:3};
 const collator=new Intl.Collator('zh-Hant',{numeric:true,sensitivity:'base'});
 
 export function directoryRows(users,bookings,labs,filters={},now=Date.now()){
