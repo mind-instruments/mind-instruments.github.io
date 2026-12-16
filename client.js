@@ -52,7 +52,7 @@ export class Client {
     }
     this.saved={sync,value:d};
    }else this.saved=null;
-   this.sessionScope=(d.access?.testing?'test:':'real:')+d.me.id;this.identityKey=[this.sessionScope,d.me.role,d.me.lab_id,...(d.me.role==='instrument_manager'?[JSON.stringify(d.me.managed_instrument_ids)]:[])].join('|');this.sessionContext=d.sessionContext||null;return d;}catch(e){if(epoch!==this.sessionEpoch||sequence!==this.snapshotSequence)throw Error('session_changed');throw e;}}
+   this.sessionScope=(d.access?.testing?'test:':'real:')+d.me.id;this.identityKey=[this.sessionScope,d.me.role,d.me.lab_id,...(d.me.unit_revision?[d.me.unit_revision]:[]),...(d.me.role==='instrument_manager'?[JSON.stringify(d.me.managed_instrument_ids)]:[])].join('|');this.sessionContext=d.sessionContext||null;return d;}catch(e){if(epoch!==this.sessionEpoch||sequence!==this.snapshotSequence)throw Error('session_changed');throw e;}}
  pending(){if(!this.sessionScope)return null;try{return JSON.parse(sessionStorage.getItem('afm-pending-command:'+this.sessionScope)||'null');}catch{return null;}}
  clearPending(key){sessionStorage.removeItem(key);this.onPendingChange?.();}
  async mutate(action,args){

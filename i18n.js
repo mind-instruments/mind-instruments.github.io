@@ -12,6 +12,7 @@ export const labels = {
  create_booking:['送出預約','Booking submitted'],approve_booking:['核准預約','Booking approved'],reject_booking:['拒絕預約','Booking declined'],cancel_booking:['取消預約','Booking cancelled'],checkin_booking:['預約簽到','Checked in'],checkout_booking:['預約簽退','Checked out'],request_extension:['申請延長','Extension requested'],approve_extension:['核准延長','Extension approved'],reject_extension:['拒絕延長','Extension declined'],purchase_probe:['購買耗材','Consumable purchase'],approve_purchase:['核准購買','Purchase approved'],reject_purchase:['拒絕購買','Purchase declined'],sign_probe:['簽署耗材','Item signed out'],return_probe:['歸還耗材','Item returned'],probe_condition:['更新耗材狀況','Condition updated'],probe_permissions:['變更耗材權限','Probe access changed'],review_probe:['檢查耗材','Item reviewed'],add_probe:['耗材入庫','Item added'],update_user:['變更帳號權限','Account updated'],update_rules:['變更規則','Rules updated'],retry_calendar:['重試日曆同步','Calendar retry']
 };
 export const errors = {
+ unit_changed:['成員所屬單位已變更，未儲存這次操作。請重新整理，核對單位與權限。','The member’s unit changed. Nothing was saved. Reload and check the current unit and permissions.'],
  managed_instruments_required:['請至少選擇一台負責儀器。','Select at least one assigned instrument.'],
  instrument_scope_changed:['負責儀器已變更，請關閉視窗並重新整理。','Assignments changed. Close this dialog and reload.'],
  invalid_box_access:['請選擇有效的權限範圍，並至少勾選一個指定單位或使用者。','Choose an access level and select at least one valid unit or user where required.'],

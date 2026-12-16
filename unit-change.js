@@ -12,6 +12,15 @@ export function moveUnit(d,user,labId){
   !d.purchases.some(p=>p.user_id===user.id&&p.status==='pending')&&
   !d.lab_accounts.some(x=>x.custodian_id===user.id&&x.status==='active')&&
   !d.handovers.some(h=>[h.from_id,h.to_id].includes(user.id)&&!['completed','cancelled'].includes(h.status)),'open_assignments');
+ // A return to a previous unit must not revive old dialogs, receipts or retries.
+ if(user.lab_id){
+  user.unit_revision=(user.unit_revision??0)+1;
+  for(const row of d.waitlist||[]){
+   if(row.user_id!==user.id||!['waiting','offered'].includes(row.status))continue;
+   row.original_lab_id??=row.lab_id;
+   row.lab_id=labId;
+  }
+ }
  user.lab_id=labId;
  clearRequest(user);
 }

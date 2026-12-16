@@ -21,7 +21,10 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
  const catalog=applyProbeModel(d,u,action,a,stamp);if(catalog)return catalog;
  const movement=(p,type,reason,before)=>d.stock_movements.push({id:id(),probe_id:p.id,table_id:p.table_id,instrument_id:p.instrument_id,lab_id:p.lab_id,type,reason:clean(reason),before,after:structuredClone(p),actor_id:u.id,created_at:stamp});
  const metadata=a=>{const out={};for(const k of ['vendor','batch','location','purchase_date','arrival_date'])out[k]=clean(a[k],200);for(const k of ['purchase_date','arrival_date'])need(!out[k]||/^\d{4}-\d{2}-\d{2}$/.test(out[k])&&new Date(out[k]).toISOString().slice(0,10)===out[k]);need(!out.purchase_date||!out.arrival_date||out.arrival_date>=out.purchase_date);for(const k of ['lead_days','safety_stock']){out[k]=Number(a[k]||0);need(Number.isInteger(out[k])&&out[k]>=0&&out[k]<=3650);}return out;};
- const receive=(table,quantity,price,prefix,positions)=>{need(Number.isInteger(quantity)&&quantity>=0&&table.received_quantity+quantity<=table.ordered_quantity);need(Number.isFinite(price)&&price>=0,'invalid_price');let seq=1;for(let n=0;n<quantity;n++){const slot=positions?.[n]??boxSlots(table).find(s=>!d.probes.some(p=>p.table_id===table.id&&p.slot===s&&p.status!=='retired'));need(slot,'capacity_exceeded');let serial;do{serial=prefix+'-'+String(seq++).padStart(6,'0');}while(d.probes.some(p=>p.serial===serial));const p={id:id(),table_id:table.id,instrument_id:table.instrument_id,serial,slot,model:table.model,lab_id:table.lab_id,price,grants:[...table.default_grants],status:'available',condition:'good',holder:null,...(table.price_pending&&{price_pending:true})};d.probes.push(p);movement(p,'receipt','',null);}table.received_quantity+=quantity;};
+ // Leaving a unit suspends its position defaults. Do not pre-authorize
+ // previous members on new arrivals or items transferred into a box.
+ const currentGrants=table=>table.default_grants.filter(id=>table.lab_id&&d.users.some(v=>v.id===id&&v.lab_id===table.lab_id));
+ const receive=(table,quantity,price,prefix,positions)=>{need(Number.isInteger(quantity)&&quantity>=0&&table.received_quantity+quantity<=table.ordered_quantity);need(Number.isFinite(price)&&price>=0,'invalid_price');let seq=1;for(let n=0;n<quantity;n++){const slot=positions?.[n]??boxSlots(table).find(s=>!d.probes.some(p=>p.table_id===table.id&&p.slot===s&&p.status!=='retired'));need(slot,'capacity_exceeded');let serial;do{serial=prefix+'-'+String(seq++).padStart(6,'0');}while(d.probes.some(p=>p.serial===serial));const p={id:id(),table_id:table.id,instrument_id:table.instrument_id,serial,slot,model:table.model,lab_id:table.lab_id,price,grants:currentGrants(table),status:'available',condition:'good',holder:null,...(table.price_pending&&{price_pending:true})};d.probes.push(p);movement(p,'receipt','',null);}table.received_quantity+=quantity;};
  function resolveModel(instrument,lab){
    if(a.new_model) {
      need(!a.model_id);
@@ -102,7 +105,7 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
   const p=find(d.probes,a.id);need(owns(u,p.lab_id),'forbidden');need(clean(a.reason),'reason_required');need(p.status!=='in_use','probe_unavailable');const before=structuredClone(p);
   if(a.kind==='lost'){need(p.status!=='retired');p.status='retired';p.condition='damaged';}
   else if(a.kind==='transfer'){for(const usage of d.usages.filter(x=>x.probe_id===p.id)){usage.lab_id??=p.lab_id;usage.instrument_id??=p.instrument_id;usage.model??=p.model;}const t=find(d.probe_tables,a.table_id);need(owns(u,t.lab_id),'forbidden');need(t.instrument_id===p.instrument_id&&t.model===p.model);need(boxSlots(t).includes(a.slot));need(!d.probes.some(x=>x.id!==p.id&&x.table_id===t.id&&x.slot===a.slot&&x.status!=='retired'),'duplicate_probe');if(p.lab_id!==t.lab_id){delete p.view_access;delete p.take_access;}
-   Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:[...t.default_grants]});}
+   Object.assign(p,{table_id:t.id,slot:a.slot,lab_id:t.lab_id,grants:currentGrants(t)});}
   else need(false);movement(p,a.kind,a.reason,before);return p;
  }
  case 'correct_probe':{

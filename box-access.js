@@ -46,7 +46,10 @@ function matches(policy,user){
 }
 
 export function listedForBox(table,id,user,p){
- const policy=p?.take_access??table?.take_access;
+ // The purchase changes ownership of the item, not the box it sits in.
+ // A center's current sharing policy applies only to its own inventory.
+ const sold=p?.lab_id&&p.lab_id!==table?.lab_id;
+ const policy=p?.take_access??(!sold&&table?.take_access);
  if(policy)return !!user&&id===user.id&&(manager(user)||user.can_take)&&matches(policy,user);
  return table?.allowed_signers===undefined||table.allowed_signers.includes(id);
 }
@@ -80,7 +83,7 @@ export function canViewItem(table,user,p,now=Date.now()){
  if(table.take_access&&!p.take_access&&p.lab_id===table.lab_id&&listedForBox(table,user.id,user,p))return true;
  if(canTakeItem(table,user,p,now))return true;
  if(p.view_access)return matches(p.view_access,user);
- if(p.lab_id!==table.lab_id&&p.lab_id!==user.lab_id)return false;
+ if(p.lab_id!==table.lab_id)return p.lab_id===user.lab_id;
  return table.view_access?matches(table.view_access,user):!table.lab_id||table.lab_id===user.lab_id;
 }
 
@@ -153,23 +156,41 @@ export function filterBoxHistory(d,result,user){
  const showMovement=x=>!hidden.has(x.table_id)&&!hidden.has(x.before?.table_id)&&!hidden.has(x.after?.table_id)&&showRecord(x);
  const restricted=new Set(d.probe_tables.filter(t=>configured(t)&&!owner(t,user)).map(t=>t.id));
  for(const p of d.probes)if(configured(p)&&!owner(p,user))restricted.add(p.id);
- if(!restricted.size&&!hidden.size&&!probes.size)return;
+ // Preserve an individual's closed transactions after a unit change,
+ // without revealing details from boxes that are now out of scope.
+ const readable=x=>showRecord(x)&&(x.user_id!==user.id||shown.has(x.probe_id));
+ result.purchases=result.purchases.flatMap(x=>{
+  if(readable(x))return [x];
+  if(x.user_id!==user.id||x.status==='pending')return [];
+  const {id,probe_id,user_id,lab_id,instrument_id,status,price,created_at,approved_at,reviewed_at}=x;
+  return [{id,probe_id,user_id,lab_id,instrument_id,status,price,created_at,approved_at,reviewed_at}];
+ });
  const showAudit=x=>!restricted.has(x.entity_id)&&!probes.has(x.entity_id)&&!hidden.has(x.detail?.args?.table_id)&&!probes.has(x.detail?.args?.probe_id);
- result.audit=result.audit.filter(showAudit);
+ // Historical actions remain attributable after a transfer. A saved editor
+ // payload may contain private suppliers, member IDs or per-item grants.
+ const privateArguments=new Set();
+ for(const rows of [d.probe_tables,d.probes,d.probe_models||[]]){
+  for(const row of rows)if(!owner(row,user))privateArguments.add(row.id);
+ }
+ const auditRows=rows=>rows.filter(showAudit).map(x=>
+  privateArguments.has(x.entity_id)||privateArguments.has(x.detail?.args?.table_id)?
+   {...x,detail:{}}:x);
+ result.audit=auditRows(result.audit);
  result.stock_movements=result.stock_movements.filter(showMovement);
- result.purchases=result.purchases.filter(showRecord);
+ // Keep only the dates and condition for hidden usage rows.
  result.usages=result.usages.map(x=>{
-  if(showRecord(x))return x;
+  if(readable(x))return x;
   const {id,probe_id,user_id,actor_id,lab_id,instrument_id,taken_at,returned_at,condition}=x;
   return {id,probe_id,user_id,actor_id,lab_id,instrument_id,taken_at,returned_at,condition};
  });
+ if(!restricted.size&&!hidden.size&&!probes.size&&!privateArguments.size)return;
  for(const h of [...result.handovers,...result.lab_accounts]){
   if(h.probe_changes)h.probe_changes=h.probe_changes.filter(c=>!probes.has(c.id)&&!hidden.has(c.before?.table_id));
   const archive=h.history_archive;
   if(!archive)continue;
   if(archive.probe_tables)archive.probe_tables=archive.probe_tables.filter(t=>!restricted.has(t.id)&&!hidden.has(t.id));
   if(archive.stock_movements)archive.stock_movements=archive.stock_movements.filter(showMovement);
-  if(archive.audit)archive.audit=archive.audit.filter(showAudit);
+  if(archive.audit)archive.audit=auditRows(archive.audit);
   for(const k of ['purchases','usages'])if(archive[k])archive[k]=archive[k].filter(showRecord);
  }
 
