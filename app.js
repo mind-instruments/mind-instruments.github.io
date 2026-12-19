@@ -94,6 +94,22 @@ async function refresh(){try{const next=await api.snapshot(state.page==='account
  if(d&&state.instrument&&(instrumentFor(d,state.instrument)?.booking_epoch??0)!==(instrumentFor(next,state.instrument)?.booking_epoch??0)){
   state.selected.clear();state.anchor=null;state.drag=null;state.pldWeek=null;state.calendarReady=false;
  }
+ if(state.instrument&&state.selected.size){
+  const target=instrumentFor(next,state.instrument);
+  if(target&&!usesPreferences(target)){
+   // Recheck every selected hour. Another booking or a revised opening may
+   // affect only part of a range, including selections outside the viewport.
+   const now=Date.now();
+   const taken=next.bookings.filter(b=>resourceId(b)===state.instrument&&occupied(b));
+   for(const ts of state.selected){
+    const closed=target.sunday_opening!==null&&afmOpening(next,next.me,ts,state.instrument)>now;
+    if(closed||taken.some(b=>ts<Date.parse(b.end)&&ts+HOUR>Date.parse(b.start))){
+     state.selected.delete(ts);
+     if(state.anchor===ts)state.anchor=null;
+    }
+   }
+  }
+ }
  d=next;render();document.querySelectorAll('.calendar-wrap,.table-scroll').forEach((el,i)=>{if(scroll[i]){el.scrollLeft=scroll[i][0];el.scrollTop=scroll[i][1];}});}catch(e){if(e.message==='session_changed')return;if(['login_required','password_change_required'].includes(e.message)){d=null;state.auth=e.message==='password_change_required'?'change-password':'login';if(state.auth==='change-password'){const auth=await api.request('auth-state');api.sessionContext=auth.sessionContext||null;}if(!api.info)await api.init();$('#dialog').close();$('#dialog').innerHTML='';renderAuth();}else throw e;}}
 // A dialog must submit the version it displayed, including multi-step previews.
 function stampFromView(action,args){return stampBooking($('#dialog').open&&dialogView?dialogView:d,action,args);}
@@ -108,7 +124,7 @@ function modal(title,body,onSubmit){const dialog=$('#dialog');
  try{await refresh();}finally{if(dialog.contains(btn))dialog.close();}
 }}catch(e){if(e.message!=='session_changed'){const error=dialog.querySelector('.form-error');if(dialog.open&&error){
  error.textContent=err(e);
- if(e.message==='booking_mode_changed'||e.message==='unit_changed'){
+ if(['booking_mode_changed','unit_changed','afm_not_open','overlap'].includes(e.message)){
   const reload=document.createElement('button');reload.type='button';reload.className='btn secondary small';
   reload.textContent=t('關閉並重新整理','Close and refresh');
   reload.onclick=async()=>{dialog.close();try{await refresh();}catch(err2){toast(err(err2));}};
