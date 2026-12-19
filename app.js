@@ -32,10 +32,68 @@ const badge=(s,custom)=>`<span class="badge ${esc(s)}">${esc(custom||label(s))}<
 const button=(title,action,id='',cls='secondary small',extra='')=>`<button class="btn ${cls}" data-action="${action}" data-id="${esc(id)}" ${extra}>${title}</button>`;
 const empty=msg=>`<div class="empty-state">${msg||t('目前沒有資料','Nothing here yet')}</div>`;
 const api=new Client();let d,busy=false,toastTimer,dialogView=null;
-const photoCache=new Map(),loadingPhotos=new Set();let photoEpoch=api.sessionEpoch;
-function clearPhotos(){for(const url of photoCache.values())URL.revokeObjectURL(url);photoCache.clear();loadingPhotos.clear();photoEpoch=api.sessionEpoch;}
-async function hydratePhotos(){if(!api.external)return;if(photoEpoch!==api.sessionEpoch)clearPhotos();for(const img of document.querySelectorAll('img[data-photo-id]')){const id=img.dataset.photoId;if(photoCache.has(id)){img.src=photoCache.get(id);continue;}if(loadingPhotos.has(id))continue;loadingPhotos.add(id);const epoch=api.sessionEpoch;try{const response=await api.resource('photo/'+encodeURIComponent(id));if(!response.ok||!response.headers.get('content-type')?.startsWith('image/jpeg'))continue;const blob=await response.blob();if(epoch!==api.sessionEpoch)continue;const url=URL.createObjectURL(blob);photoCache.set(id,url);for(const other of document.querySelectorAll('img[data-photo-id]'))if(other.dataset.photoId===id)other.src=url;}catch{}finally{loadingPhotos.delete(id);}}}
-new MutationObserver(()=>{void hydratePhotos();}).observe(document.documentElement,{childList:true,subtree:true});
+const photoCache=new Map();let photoEpoch=api.sessionEpoch,photoIdentity=api.identityKey;
+function dropPhoto(id){
+ const item=photoCache.get(id);photoCache.delete(id);clearTimeout(item.timer);
+ if(item.url){
+  for(const img of document.querySelectorAll('img[data-photo-id]'))if(img.src===item.url)img.removeAttribute('src');
+  URL.revokeObjectURL(item.url);
+ }
+}
+function clearPhotos(){
+ for(const id of photoCache.keys())dropPhoto(id);
+ photoEpoch=api.sessionEpoch;photoIdentity=api.identityKey;
+}
+async function loadPhoto(id,item){
+ item.loading=true;
+ // A new grant or session may already have started its own request for this ID.
+ const current=()=>photoCache.get(id)===item&&photoEpoch===api.sessionEpoch&&photoIdentity===api.identityKey;
+ try{
+  const response=await api.resource('photo/'+encodeURIComponent(id));
+  if([401,403,404,410].includes(response.status)){item.blocked=true;return;}
+  if(response.ok&&response.headers.get('content-type')?.startsWith('image/jpeg')){
+   const blob=await response.blob();
+   if(!current())return;
+   item.url=URL.createObjectURL(blob);
+   for(const img of document.querySelectorAll('img[data-photo-id]'))if(img.dataset.photoId===id)img.src=item.url;
+   return;
+  }
+ }catch{}finally{item.loading=false;}
+ if(!current())return;
+ // One retry schedule per photo, independent of dialog mutations and rerenders.
+ const delay=[15000,30000,60000][item.failures++];
+ if(delay)item.timer=setTimeout(()=>{item.timer=null;hydratePhotos();},delay);
+ else item.resumeAt=performance.now()+60000;
+}
+// After the bounded retries, only a deliberate return or restored connection
+// should try again. A denied photo must wait for an access/session change.
+function resumePhotos(online=false){
+ for(const [id,item] of photoCache){
+  if(item.failures&&!item.url&&!item.loading&&!item.blocked&&(online||item.resumeAt<=performance.now()))dropPhoto(id);
+ }
+ hydratePhotos();
+}
+window.addEventListener('online',()=>resumePhotos(true));
+document.addEventListener('change',e=>{if(e.target.id==='probe-table')queueMicrotask(resumePhotos);});
+function hydratePhotos(){
+ if(!api.external)return;
+ if(photoEpoch!==api.sessionEpoch||photoIdentity!==api.identityKey||!d&&photoCache.size)clearPhotos();
+ if(!d||!api.identityKey||api.authChanging)return;
+ const images=document.querySelectorAll('img[data-photo-id]');
+ if(!images.length&&!photoCache.size)return;
+ const allowed=new Set(d.probe_tables.map(table=>table.photo_id).filter(Boolean));
+ for(const id of photoCache.keys())if(!allowed.has(id))dropPhoto(id);
+ if(document.visibilityState!=='visible')return;
+ for(const img of images){
+  const id=img.dataset.photoId;
+  if(!allowed.has(id)||img.closest('dialog:not([open])'))continue;
+  if(!photoCache.has(id))photoCache.set(id,{failures:0});
+  const item=photoCache.get(id);
+  if(item.url){if(img.src!==item.url)img.src=item.url;continue;}
+  if(!item.loading&&!item.timer&&!item.resumeAt&&!item.blocked)void loadPhoto(id,item);
+ }
+}
+new MutationObserver(hydratePhotos).observe(document.documentElement,{childList:true,subtree:true});
 const pldContext=()=>({d,state,me,t,esc,button,head,instrumentBar,management,field,modal,run,options,render});
 const wf=createWorkflowUI(()=>({d,state,t,esc,button,panel,head,options,instrumentBar,management,labAccess,me,badge,canSign,empty,label,fmt,username,field,modal,run,api,system,optionName,toast}));
 const planner=createPlanningUI(()=>({d,stamp:stampFromView,state,t,esc,button,panel,head,options,management,me,empty,label,fmt,username,field,modal,run,api,system,toast,labname,active,range,refresh,err,render,money,optionName}));
@@ -80,7 +138,19 @@ api.onSessionChange=phase=>{
  pendingIdentityRefresh=phase==='changed';
  if(pendingIdentityRefresh&&document.visibilityState==='visible')refreshIdentity();
 };
-function pendingPanel(){const p=api.pending();if(!p)return '';let action;try{action=JSON.parse(p.encoded).action;}catch{}return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(label(action||''))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
+function pendingText(p){
+ const generic=t('操作待確認','Pending action');
+ try{
+  const {action,args}=JSON.parse(p.encoded);
+  if(!['create_booking','create_bookings'].includes(action))return generic;
+  const title=t('預約申請','Booking request');
+  const target=d?.instruments?.find(i=>i.id===(args.instrument_id||DEFAULT_INSTRUMENT));
+  if(!target||p.identity!==api.identityKey)return title;
+  const slots=args.slots||[args];
+  return [title,target.name,...slots.map(range)].join(' · ');
+ }catch{return generic;}
+}
+function pendingPanel(){const p=api.pending();if(!p)return '';return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(pendingText(p))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
 api.onPendingChange=()=>{const box=$('#pending-operation');if(box)box.innerHTML=pendingPanel();};
 async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);
  const moved=d&&(d.me.lab_id!==next.me.lab_id||(d.me.unit_revision??0)!==(next.me.unit_revision??0));
@@ -100,7 +170,7 @@ async function refresh(){try{const next=await api.snapshot(state.page==='account
    // Recheck every selected hour. Another booking or a revised opening may
    // affect only part of a range, including selections outside the viewport.
    const now=Date.now();
-   const taken=next.bookings.filter(b=>resourceId(b)===state.instrument&&occupied(b));
+   const taken=next.bookings.filter(b=>resourceId(b)===state.instrument&&(occupied(b)||b.status==='pending'&&b.user_id===next.me.id));
    for(const ts of state.selected){
     const closed=target.sunday_opening!==null&&afmOpening(next,next.me,ts,state.instrument)>now;
     if(closed||taken.some(b=>ts<Date.parse(b.end)&&ts+HOUR>Date.parse(b.start))){
@@ -121,9 +191,18 @@ function modal(title,body,onSubmit){const dialog=$('#dialog');
  if(!dialog.open){dialogView=d;dialog.onclose=()=>{if(!dialog.open)dialogView=null;};}
  dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
  btn.textContent=t('正在更新…','Updating…');
- try{await refresh();}finally{if(dialog.contains(btn))dialog.close();}
+ try{await refresh();}catch(failure){
+  if(!['server_error','storage_unavailable'].includes(failure.message))throw failure;
+  toast(t('操作已完成，但畫面未更新。請重新整理確認，無須再次送出。','Operation completed, but the view did not update. Reload to check it without submitting again.'));
+ }finally{if(dialog.contains(btn))dialog.close();}
 }}catch(e){if(e.message!=='session_changed'){const error=dialog.querySelector('.form-error');if(dialog.open&&error){
  error.textContent=err(e);
+ if(api.pending()&&['submission_unconfirmed','server_error','storage_unavailable','pending_submission','pending_context_changed'].includes(e.message)){
+  const show=document.createElement('button');show.type='button';show.className='btn secondary small';
+  show.textContent=t('查看待確認操作','View pending action');
+  show.onclick=()=>{dialog.close();$('#pending-operation [data-action="recover-pending"]')?.focus();};
+  error.append(' ',show);
+ }
  if(['booking_mode_changed','unit_changed','afm_not_open','overlap'].includes(e.message)){
   const reload=document.createElement('button');reload.type='button';reload.className='btn secondary small';
   reload.textContent=t('關閉並重新整理','Close and refresh');
@@ -615,5 +694,5 @@ setInterval(()=>checkChanges(),10000);
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState!=='visible')return;
  if(pendingIdentityRefresh)refreshIdentity();
- else void checkChanges(true);
+ else void checkChanges(true).then(resumePhotos);
 });

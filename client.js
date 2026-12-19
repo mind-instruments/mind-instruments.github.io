@@ -40,7 +40,13 @@ export class Client {
  async request(path,body){
   let r;try{r=await fetch(this.endpoint(path),{method:body?'POST':'GET',credentials:this.external?'omit':'same-origin',headers:this.headers(),...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});}catch{throw Error('server_error');}
   if(r.status===204&&path.startsWith('snapshot?'))return {unchanged:true,checked:Number(r.headers.get('X-CNMM-Checked'))};
-  let data;try{data=await r.json();}catch{throw Error('server_error');}if(!r.ok){if(data.error==='session_changed'||data.error==='login_required'&&this.sessionContext)this.invalidateSession();if(data.error==='login_required'&&this.external)this.setToken(null);const failure=Error(data.error||'server_error');
+  let data;try{data=await r.json();}catch{throw Error('server_error');}
+  // A timeout or a gateway error is not proof that a write was rejected.
+  if((r.status>=500||r.status===408||r.status===429&&path==='command')&&data?.error!=='storage_unavailable')throw Error('server_error');
+  if(!r.ok&&!data)throw Error('server_error');
+  if(r.ok&&path.startsWith('command-status?')&&!['unknown','completed','abandoned'].includes(data?.status))throw Error('server_error');
+  if(r.ok&&path==='abandon-command'&&!['completed','abandoned'].includes(data?.status))throw Error('server_error');
+  if(!r.ok){if(data.error==='session_changed'||data.error==='login_required'&&this.sessionContext)this.invalidateSession();if(data.error==='login_required'&&this.external)this.setToken(null);const failure=Error(data.error||'server_error');
    failure.rejectedContext=path==='command'&&r.status===409&&data.error==='session_changed';
    throw failure;}if(this.external&&data.session_token){this.setToken(data.session_token);delete data.session_token;}return data;
  }
