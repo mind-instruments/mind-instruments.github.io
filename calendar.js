@@ -1,5 +1,5 @@
 import { DEFAULT_INSTRUMENT } from './resources.js';
-import { HOUR, dateKey, plusDays, validateSlot } from './model.js';
+import { HOUR, dateKey, plusDays, validateSlot, afmCalendar } from './model.js';
 export function selectionGroups(values) {
   const times = [...new Set(values)].map(Number).sort((a, b) => a - b);
   if (times.some(x => !Number.isFinite(x) || x % HOUR)) throw Error('invalid_time');
@@ -25,5 +25,11 @@ export function rangeSelection(anchor, target) {
 }
 
 export function nextAvailableDay(data,user,instrumentId=DEFAULT_INSTRUMENT,now=Date.now()){
- const today=dateKey(now);for(let n=0;n<60;n++){const day=plusDays(today,n);for(let h=9;h<22;h++){const ts=+new Date(day+'T'+String(h).padStart(2,'0')+':00:00+08:00');try{validateSlot(data,user,new Date(ts).toISOString(),new Date(ts+HOUR).toISOString(),now,undefined,false,instrumentId);if(!data.bookings.some(b=>(b.instrument_id||DEFAULT_INSTRUMENT)===instrumentId&&b.user_id===user.id&&b.status==='pending'&&ts>=+new Date(b.start)&&ts<+new Date(b.end)))return day;}catch{}}}return today;
+ const today=dateKey(now),i=data.instruments?.find(x=>x.id===instrumentId);
+  // When the current week has no available daytime hour, preview the
+  // following Monday. Selection still uses the real opening instant.
+  const next=i&&i.booking_mode==='tiered'&&i.sunday_opening!==null?afmCalendar(data,user,now,instrumentId).from:null;
+  for(let n=0;n<60;n++){const day=plusDays(today,n);
+    if(next&&day>=next)return next;
+    for(let h=9;h<22;h++){const ts=+new Date(day+'T'+String(h).padStart(2,'0')+':00:00+08:00');try{validateSlot(data,user,new Date(ts).toISOString(),new Date(ts+HOUR).toISOString(),now,undefined,false,instrumentId);if(!data.bookings.some(b=>(b.instrument_id||DEFAULT_INSTRUMENT)===instrumentId&&b.user_id===user.id&&b.status==='pending'&&ts>=+new Date(b.start)&&ts<+new Date(b.end)))return day;}catch{}}}return today;
 }

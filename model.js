@@ -73,27 +73,32 @@ function validateUse(d,user,start,end,now,instrumentId,extension=false){
     }
   }
 }
-// Taipei has no DST. A Monday belongs to two windows; retain the earlier opening.
-export const afmSundayTime=(d,id=DEFAULT_INSTRUMENT)=>instrumentFor(d,id)?.sunday_opening??'00:00';
+// The persisted sunday_opening field retains the configurable priority clock.
+// Only the day changes. A booking week is [Monday 09:00, next Monday 09:00) in Taipei.
+export const priorityOpeningTime=(d,id=DEFAULT_INSTRUMENT)=>instrumentFor(d,id)?.sunday_opening??'00:00';
+// Keep older cached clients working while the new calendar is rolling out.
+export const afmSundayTime=priorityOpeningTime;
 const DAY=24*HOUR;
 const taipeiMonday=ms=>{
  const local=new Date(ms+8*HOUR);
  return Math.floor(+local/DAY)*DAY-8*HOUR-((local.getUTCDay()+6)%7)*DAY;
 };
 function afmOpens(d,user,monday,instrumentId){
- const priority=manager(user)||qualification(d,user.id,instrumentId)==='advanced';
- const [hour,minute]=afmSundayTime(d,instrumentId).split(':').map(Number);
- return priority?monday-DAY+hour*HOUR+minute*60000:monday+9*HOUR;
+ const level=qualification(d,user.id,instrumentId);
+ if(manager(user)||level==='advanced'){
+  const [hour,minute]=priorityOpeningTime(d,instrumentId).split(':').map(Number);
+  return monday-2*DAY+hour*HOUR+minute*60000;
+ }
+ return monday+9*HOUR-(level==='assisted'?DAY:0);
 }
 export function afmCalendar(d,user,now=Date.now(),instrumentId=DEFAULT_INSTRUMENT){
  let monday=taipeiMonday(now);
  if(afmOpens(d,user,monday,instrumentId)>now)monday-=7*DAY;
- while(afmOpens(d,user,monday+7*DAY,instrumentId)<=now)monday+=7*DAY;
+ if(afmOpens(d,user,monday+7*DAY,instrumentId)<=now)monday+=7*DAY;
  return {through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY,instrumentId),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
 }
 export function afmOpening(d,user,slot,instrumentId=DEFAULT_INSTRUMENT){
- const monday=taipeiMonday(+new Date(slot));
- return afmOpens(d,user,monday-(+new Date(slot)<monday+DAY?7*DAY:0),instrumentId);
+ return afmOpens(d,user,taipeiMonday(+new Date(slot)-9*HOUR),instrumentId);
 }
 export function validateSlot(d, user, start, end, now, exclude, extension = false, instrumentId=DEFAULT_INSTRUMENT, extra={}) {
   const target=instrumentFor(d,instrumentId);
@@ -105,7 +110,7 @@ export function validateSlot(d, user, start, end, now, exclude, extension = fals
   need(Number.isFinite(s) && Number.isFinite(e) && e > s && e > now && (extension || s > now), 'invalid_time');
   need(s % HOUR === 0 && e % HOUR === 0, 'whole_hours');
   validateUse(d,user,start,end,now,instrumentId,extension);
-  if(!retained&&target.sunday_opening!==null)need(now>=afmOpening(d,user,s,instrumentId),'afm_not_open');
+  if(!retained&&target.sunday_opening!==null)need(now>=afmOpening(d,user,e-1,instrumentId),'afm_not_open');
   if(!extra.skipAvailability)need(!d.bookings.some(b => resourceId(b)===instrumentId && b.id !== exclude && occupied(b) && s < +new Date(b.end) && e > +new Date(b.start)), 'overlap');
   if(!extra.skipAvailability&&!usesPreferences(target))need(!pausedHolds(d,instrumentId).some(h=>Date.parse(h.expires_at)>now&&s<Date.parse(h.end)&&e>Date.parse(h.start)),'waitlist_hold');
   validatePlanningSlot(d,user,start,end,now,exclude,instrumentId,extra);
@@ -125,7 +130,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
   const result = {
     pld:pldSnapshot(d,u),
     probe_models:active(u)?visibleProbeModels(d,u):[],
-    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:afmSundayTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
+    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:priorityOpeningTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
     ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),

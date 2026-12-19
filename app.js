@@ -17,7 +17,7 @@ import {analysisView} from './analytics-ui.js';
 import { DEFAULT_INSTRUMENT, defaultInstrument, stampBooking, usesPreferences, instrumentFor, instrumentAdmin, resourceId, certificationLevels, certificationFor, qualification, bookingMethod, selectableInstruments } from './resources.js';
 import { selectionGroups, validateSelection, rangeSelection, nextAvailableDay } from './calendar.js';
 import { Client } from './client.js';
-import { manager, system, manages, labAccess, active, occupied, canSign, listedForBox, afmSundayTime, afmCalendar, afmOpening, rulesFor, validateSlot, dateKey, plusDays, HOUR } from './model.js';
+import { manager, system, manages, labAccess, active, occupied, canSign, listedForBox, afmSundayTime as priorityOpeningTime, afmCalendar, afmOpening, rulesFor, validateSlot, dateKey, plusDays, HOUR } from './model.js';
 import { labels, errors } from './i18n.js';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -69,7 +69,16 @@ const field=(title,input)=>`<label class="field">${title}${input}</label>`;
 const options=(values,selected)=>values.map(([v,l])=>`<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(l)}</option>`).join('');
 function toast(msg){$('#toast').textContent=msg;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),5000);}
 function resetIdentityView(){dialogView=null;historyUI.reset();d=null;state.manage=false;state.page='home';state.selected.clear();state.anchor=null;state.probeTable=null;state.calendarReady=false;state.certDraft.clear();resetDirectory();state.analyticsResult=null;state.analyticsSequence++;state.analysis.lab='';state.auth='login';const dialog=$('#dialog');dialog.close();dialog.innerHTML='';busy=false;if(api.info)renderAuth();else $('#app').textContent=t('確認登入狀態…','Checking sign-in…');}
-api.onSessionChange=phase=>{clearPhotos();resetIdentityView();if(phase==='changed')(api.info?refresh():api.init().then(refresh)).catch(e=>toast(err(e)));};
+let pendingIdentityRefresh=false;
+function refreshIdentity(){
+ pendingIdentityRefresh=false;
+ (api.info?refresh():api.init().then(refresh)).catch(e=>toast(err(e)));
+}
+api.onSessionChange=phase=>{
+ clearPhotos();resetIdentityView();
+ pendingIdentityRefresh=phase==='changed';
+ if(pendingIdentityRefresh&&document.visibilityState==='visible')refreshIdentity();
+};
 function pendingPanel(){const p=api.pending();if(!p)return '';let action;try{action=JSON.parse(p.encoded).action;}catch{}return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(label(action||''))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
 api.onPendingChange=()=>{const box=$('#pending-operation');if(box)box.innerHTML=pendingPanel();};
 async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);
@@ -140,7 +149,7 @@ const openTime=ms=>dateKey(ms)+' '+time(ms);
 function afmNotice(){
  if(!instrument()||usesPreferences(instrument())||instrument().sunday_opening===null)return '';
  const window=afmCalendar(d,me(),Date.now(),state.instrument);
- return `<div class="afm-window" role="status"><strong>${t('已開放至','Open through')} ${window.through}</strong><span>${t('下次開放','Next opening')} ${openTime(window.next)} · ${t('台灣時間','Taipei time')}</span><span>${window.from} – ${window.to}</span></div>`;
+ return `<div class="afm-window" role="status"><strong>${t('已開放至','Open until')} ${window.through} 09:00</strong><span>${t('下次開放','Next opening')} ${openTime(window.next)} · ${t('台灣時間','Taipei time')}</span><span>${t('下批時段','Next period')} ${window.from} 09:00 – ${window.to} 09:00</span></div>`;
 }
 function calendarView(){
  if(!state.instrument)return noInstruments();
@@ -188,9 +197,10 @@ function bookingModeFields(i){
  const legacy=i?.sunday_opening===null;
  return field(t('預約方式（必填）','Booking method (required)'),`<select name="booking_mode" required>${options(modes,i?.booking_mode||'')}</select>`)+
  `<div data-method="tiered" hidden>
-  <div class="form-grid">${field(t('進階與管理者 · 週日開放','Advanced and managers · Sunday'),`<input name="sunday_opening" type="time" step="60" value="${legacy?'':esc(i?.sunday_opening||'00:00')}" ${legacy?'':'required'}>`)}
-  ${field(t('一般與代工 · 週一開放','Standard and assisted · Monday'),'<input type="time" value="09:00" disabled>')}</div>
-  <p class="note">${legacy?t('週日時刻留空會沿用原先不限週次的設定。','Leave the Sunday time blank to keep the existing unrestricted booking horizon.'):t('台北時間。依資格分批開放，先到先得。','Taipei time. First come, first served within each eligibility window.')}</p>
+  <div class="form-grid">${field(t('進階與管理者 · 週六開放','Advanced and managers · Saturday'),`<input name="sunday_opening" type="time" step="60" value="${legacy?'':esc(i?.sunday_opening||'00:00')}" ${legacy?'':'required'}>`)}
+  ${field(t('代工 · 週日開放','Assisted · Sunday'),'<input type="time" value="09:00" disabled>')}
+  ${field(t('一般 · 週一開放','Standard · Monday'),'<input type="time" value="09:00" disabled>')}</div>
+  <p class="note">${legacy?t('週六時刻留空會沿用原先不限週次的設定。','Leave the Saturday time blank to keep the existing unrestricted booking horizon.'):t('台北時間。三批皆預約週一 09:00 至下週一 09:00 的時段，先到先得。','Taipei time. All three groups book the same Monday 09:00 to Monday 09:00 period, first come, first served.')}</p>
  </div>
  <div data-method="preferences" hidden>
   <div class="form-grid">${field(t('週一志願截止時間','Monday deadline'),`<input name="preference_deadline" type="time" step="60" required value="${esc(i?.preference_deadline||'18:00')}">`)}
@@ -274,9 +284,9 @@ function usersView(){return accounts.requests()+directory.view();}
 function settingsViewBase(){const r=rulesFor(d,me()),g=d.rules.global;return head(t('預約規則','Booking rules'),system(me())?t('設定全系統使用時段與審核權限。','Set system-wide access hours and approval authority.'):t('設定本實驗室規則；主系統限制仍優先適用。','Set lab rules. System-wide restrictions still take precedence.'))+`<div class="settings-grid">${panel(t('目前生效規則','Effective rules'),`<div class="rule-values"><div>${t('一般開放時段','Standard hours')}<b>${r.start_hour}:00–${r.end_hour}:00</b></div><div>${t('單次預約上限','Session limit')}<b>${r.max_hours} ${t('小時','hours')}</b></div><div>${t('週末','Weekends')}<b>${label(r.weekend)}</b></div><div>${t('一般時段以外','After hours')}<b>${label(r.evening)}</b></div><div>${t('延長批准權限','Extension approver')}<b>${label(r.extension_role)}</b></div><div>${t('每小時費率','Hourly rate')}<b>${money(g.hourly_rate)}</b></div></div>${button(t('修改規則','Edit rules'),'rules','','')}`,t('時段依各儀器認證；一般使用者的預約仍須送審。','Hours follow instrument certification; members still need approval.'))}${panel(t('Google 日曆','Google Calendar'),`<p>${d.calendarMode==='google'?t('已啟用後臺同步。','Server synchronization is enabled.'):t('尚未連線','Not connected')}</p><p class="note">${t('未核准申請不建立事件。取消或延長會更新同一筆事件；同步失敗保留紀錄並重試。','Pending requests create no events. Cancellations and extensions update the same event. Failed syncs are retained and retried.')}</p>${system(me())&&d.calendar_jobs.length?`<div class="history-list">${d.calendar_jobs.map(j=>`<div class="history-row">${esc(j.booking_id.slice(0,8))} · ${j.operation==='delete'?t('刪除','Delete'):t('建立 / 更新','Create / update')} ${badge(j.status,calendarLabel(j.status))} ${j.status==='failed'?button(t('重試','Retry'),'retry',j.id):''}</div>`).join('')}</div>`:''}`)}</div>`;}
 function settingsView(){
  const timing=d.instruments.filter(i=>!usesPreferences(i)&&i.sunday_opening!==null).map(i=>panel(esc(i.name)+t(' 預約開放時間',' booking window'),
-  `<div class="rule-values"><div>${t('進階使用者與管理者','Advanced users and managers')}<b>${t('週日','Sun')} ${afmSundayTime(d,i.id)}</b></div><div>${t('一般與代工','Standard and assisted')}<b>${t('週一','Mon')} 09:00</b></div></div>
-  <p class="note">${t('台灣時間，每次開放週一至下週一整天，已成立的預約繼續有效。','Taipei time. Each window includes both Mondays. Existing bookings remain valid.')}</p>
-  ${system(me())?button(t('設定週日開放時間','Set Sunday opening'),'afm-opening',i.id):''}`)).join('');
+  `<div class="rule-values"><div>${t('進階使用者與管理者','Advanced users and managers')}<b>${t('週六','Sat')} ${priorityOpeningTime(d,i.id)}</b></div><div>${t('代工','Assisted')}<b>${t('週日','Sun')} 09:00</b></div><div>${t('一般','Standard')}<b>${t('週一','Mon')} 09:00</b></div></div>
+  <p class="note">${t('台灣時間。三批皆預約週一 09:00 至下週一 09:00 的時段。下週一 09:00 起屬下一週，原有預約保留。','Taipei time. All three groups book the same week. A new week begins each Monday at 09:00. Existing bookings remain valid.')}</p>
+  ${system(me())?button(t('設定週六開放時間','Set Saturday opening'),'afm-opening',i.id):''}`)).join('');
  return settingsViewBase()+timing+wf.notifications();
 }
 function table(headers,rows){return rows.length?`<section class="panel table-scroll"><table class="table"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></section>`:empty();}
@@ -363,7 +373,7 @@ async function releaseAction(action,id,el,event){
  if(action==='probe-detail'){const p=d.probes.find(p=>p.id===id);modal(`${esc(p.slot)} · ${esc(p.serial)}`,probeCard(p));return true;}
  if(action==='afm-opening'){
   const item=instrumentFor(d,id);if(!item||usesPreferences(item))throw Error('invalid_booking_mode');
-  modal(esc(item.name)+' · '+t('設定週日開放時間','Set Sunday opening'),field(t('週日開放時刻（台灣時間）','Sunday opening (Taipei time)'),`<input type="time" name="opening" required step="60" value="${afmSundayTime(d,id)}">`),f=>run('set_afm_opening',{instrument_id:id,mode_revision:item.mode_revision,time:f.get('opening')}));
+  modal(esc(item.name)+' · '+t('設定週六開放時間','Set Saturday opening'),field(t('週六開放時刻（台灣時間）','Saturday opening (Taipei time)'),`<input type="time" name="opening" required step="60" value="${priorityOpeningTime(d,id)}">`),f=>run('set_afm_opening',{instrument_id:id,mode_revision:item.mode_revision,time:f.get('opening')}));
   return true;
  }
  if(action==='manage-labs'){
@@ -423,14 +433,14 @@ try{await api.init();if(api.external&&!api.token)renderAuth();else await refresh
 let checking=false,lastShared=null;
 api.channel?.addEventListener?.('message',event=>{
  const msg=event.data;
- if(msg?.type==='checked'&&msg.context===api.sessionContext)lastShared={...msg,at:Date.now()};
+ if(msg?.type==='checked'&&msg.context===api.sessionContext)lastShared={...msg,at:performance.now()};
 });
 async function checkChanges(force=false){
  if(checking||!d||(state.certDraft.size&&me().role!=='instrument_manager')||busy||state.drag||$('#dialog').open||document.visibilityState!=='visible')return;
  if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))return;
  const before=api.saved?.sync;
  const context=api.sessionContext;
- if(!force&&before&&Date.now()<before.until&&lastShared?.context===context&&lastShared.version===before.version&&Date.now()-lastShared.at<9000&&state.page!=='account'){
+ if(!force&&before&&api.canReuseSnapshot()&&lastShared?.context===context&&lastShared.version===before.version&&performance.now()-lastShared.at<9000&&state.page!=='account'){
   if(state.renderMinute!==Math.floor(Date.now()/60000))render();
   return;
  }
@@ -441,4 +451,8 @@ async function checkChanges(force=false){
  }catch(e){toast(err(e));}finally{checking=false;}
 }
 setInterval(()=>checkChanges(),10000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkChanges(true);});
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState!=='visible')return;
+ if(pendingIdentityRefresh)refreshIdentity();
+ else void checkChanges(true);
+});
