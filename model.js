@@ -4,12 +4,12 @@ import {boxInventory,canTakeItem,canViewItem,listedForBox,purchaseAllowed,setBox
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
 import {validTimestamp} from './dates.js';
-import {validatePlanningSlot,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,certificationValid,reserveRequiredAccessories} from './planning-core.js';
+import {validatePlanningSlot,operatorLevel,operatorAuthorized,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,certificationValid,reserveRequiredAccessories} from './planning-core.js';
 import {applyPlanning,previewPlanning,reconcilePlanning} from './planning-actions.js';
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
 import {applyWorkflow, slotsFor} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, configureInstrument, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, configureInstrument, openingPolicy, openingStage, openingDayOffset, validatedOpeningPolicy, instrumentView, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
@@ -84,18 +84,17 @@ const taipeiMonday=ms=>{
  return Math.floor(+local/DAY)*DAY-8*HOUR-((local.getUTCDay()+6)%7)*DAY;
 };
 function afmOpens(d,user,monday,instrumentId){
- const level=qualification(d,user.id,instrumentId);
- if(manager(user)||level==='advanced'){
-  const [hour,minute]=priorityOpeningTime(d,instrumentId).split(':').map(Number);
-  return monday-2*DAY+hour*HOUR+minute*60000;
- }
- return monday+9*HOUR-(level==='assisted'?DAY:0);
+ const stage=openingStage(d,user,instrumentId);
+ const i=instrumentFor(d,instrumentId);
+ const {day,time}=(i?.opening_policy||openingPolicy(i)).stages[stage-1];
+ const [hour,minute]=time.split(':').map(Number);
+ return monday+openingDayOffset(day)*DAY+hour*HOUR+minute*60000;
 }
 export function afmCalendar(d,user,now=Date.now(),instrumentId=DEFAULT_INSTRUMENT){
  let monday=taipeiMonday(now);
  if(afmOpens(d,user,monday,instrumentId)>now)monday-=7*DAY;
  if(afmOpens(d,user,monday+7*DAY,instrumentId)<=now)monday+=7*DAY;
- return {through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY,instrumentId),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
+ return {stage:openingStage(d,user,instrumentId),through:dateKey(monday+7*DAY),next:afmOpens(d,user,monday+7*DAY,instrumentId),from:dateKey(monday+7*DAY),to:dateKey(monday+14*DAY)};
 }
 export function afmOpening(d,user,slot,instrumentId=DEFAULT_INSTRUMENT){
  return afmOpens(d,user,taipeiMonday(+new Date(slot)-9*HOUR),instrumentId);
@@ -127,10 +126,13 @@ export function snapshot(d, id, calendarMode = 'simulated') {
   const usersById=new Map(d.users.map(x=>[x.id,x]));
   const certificationAccess=(targetId,instrumentId)=>targetId===id||(active(u)&&mayCertify(u,usersById.get(targetId),instrumentId));
   const certifier=active(u)&&u.role==='instrument_manager'&&u.managed_instrument_ids?.length;
+  const managed=active(u)?d.instruments.filter(i=>instrumentAdmin(u,i)):[];
+  const selected=new Set(managed.flatMap(i=>i.opening_policy?.user_ids||[]));
   const result = {
+    ...(managed.length?{priority_members:d.users.filter(x=>x.status==='approved'&&!x.blacklisted_at||selected.has(x.id)).map(({id,name,lab_id})=>({id,name,lab_id}))}:{}),
     pld:pldSnapshot(d,u),
     probe_models:active(u)?visibleProbeModels(d,u):[],
-    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>({...i,authorized_user_ids:active(u)&&instrumentAdmin(u,i)?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===u.id)})), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:priorityOpeningTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
+    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>instrumentView(i,u,active(u)&&instrumentAdmin(u,i))), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:priorityOpeningTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
     ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
@@ -147,6 +149,19 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     mail_jobs:d.mail_jobs.filter(x=>x.user_id===id||active(u)&&labAccess(u,x.lab_id)).map(({body,to,...x})=>x),
     calendar_jobs: active(u) && system(u) ? d.calendar_jobs : []
   };
+  // History keeps the event and its actor, but a past assignment must not
+  // grant access to either version of an instrument's user lists.
+  result.audit=result.audit.map(event=>{
+    if(!['set_afm_opening','save_instrument'].includes(event.action)||
+       managed.some(i=>i.id===(event.instrument_id||event.entity_id)))return event;
+    const detail={...event.detail};
+    for(const side of ['before','after']){
+      if(!detail[side]||typeof detail[side]!=='object')continue;
+      const {opening_policy,authorized_user_ids,manager_ids,user_ids,lab_ids,...visible}=detail[side];
+      detail[side]=visible;
+    }
+    return {...event,detail};
+  });
   result.waitlist_holds.push(...pausedHolds(d));
   filterBoxHistory(d,result,u);
   return structuredClone(result);
@@ -218,7 +233,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     case 'approve_booking': { entity = booking(); subject = find(d.users, entity.user_id); approveBooking(entity); break; }
     case 'reject_booking': { entity = booking(); subject = find(d.users, entity.user_id); need(canApprove(d,u,entity,now) && entity.status === 'pending', 'forbidden'); need(text(a.reason), 'reason_required'); Object.assign(entity, { status: 'rejected', calendar_status: 'not_required', reason: text(a.reason), reviewed_by: u.id, reviewed_at: stamp }); break; }
     case 'cancel_booking': { entity = booking(); subject = find(d.users, entity.user_id); need(ownerOrManager(entity) && ['booked', 'pending'].includes(entity.status), 'forbidden'); need(now < +new Date(entity.start) || active(u, now) && manager(u), 'already_started'); const synced = entity.status === 'booked'; Object.assign(entity, { status: 'cancelled', cancelled_at: stamp, cancelled_by: u.id }); if (synced) queueCalendar(d, entity, calendarMode, stamp); else entity.calendar_status = 'not_required'; for (const x of d.extensions.filter(x => x.booking_id === entity.id && x.status === 'pending')) x.status = 'cancelled'; break; }
-    case 'checkin_booking': { entity = booking(); subject = find(d.users, entity.user_id);need((entity.booking_method||bookingMethod(d,subject.id,resourceId(entity)))!=='assisted'||entity.operator_id,'operator_required'); need((entity.operator_id||entity.user_id) === u.id && entity.status === 'booked', 'forbidden'); need(instrumentFor(d,resourceId(entity)).status==='available','instrument_unavailable');need(qualification(d,u.id,resourceId(entity))!=='none','instrument_access');need(certificationValid(certificationFor(d,u.id,resourceId(entity)),new Date(now).toISOString()),'certification_expired');need(!d.bookings.some(b=>b.id!==entity.id&&resourceId(b)===resourceId(entity)&&b.status==='checked_in'),'previous_session_running');validatePlanningSlot(d,subject,entity.start,entity.end,now,entity.id,resourceId(entity),{skipApproval:true});if(!entity.pld_week)validateUse(d,subject,entity.start,entity.end,now,resourceId(entity),true);checkMethod(entity);if(entity.operator_id)need(qualification(d,u.id,resourceId(entity))==='advanced','instrument_access');need(now >= +new Date(entity.start) - (d.notification_rules.checkin_before) * 60000 && now < +new Date(entity.start) + (d.notification_rules.checkin_close) * 60000, 'checkin_window'); reserveRequiredAccessories(d,entity);Object.assign(entity, { status: 'checked_in', checked_in_at: stamp, checked_in_by:u.id }); break; }
+    case 'checkin_booking': { entity = booking(); subject = find(d.users, entity.user_id);need((entity.booking_method||bookingMethod(d,subject.id,resourceId(entity)))!=='assisted'||entity.operator_id,'operator_required'); need((entity.operator_id||entity.user_id) === u.id && entity.status === 'booked', 'forbidden'); need(instrumentFor(d,resourceId(entity)).status==='available','instrument_unavailable');need(qualification(d,u.id,resourceId(entity))!=='none','instrument_access');need(certificationValid(certificationFor(d,u.id,resourceId(entity)),new Date(now).toISOString()),'certification_expired');need(!d.bookings.some(b=>b.id!==entity.id&&resourceId(b)===resourceId(entity)&&b.status==='checked_in'),'previous_session_running');validatePlanningSlot(d,subject,entity.start,entity.end,now,entity.id,resourceId(entity),{skipApproval:true});if(!entity.pld_week)validateUse(d,subject,entity.start,entity.end,now,resourceId(entity),true);checkMethod(entity);need(now >= +new Date(entity.start) - (d.notification_rules.checkin_before) * 60000 && now < +new Date(entity.start) + (d.notification_rules.checkin_close) * 60000, 'checkin_window'); reserveRequiredAccessories(d,entity);Object.assign(entity, { status: 'checked_in', checked_in_at: stamp, checked_in_by:u.id }); break; }
     case 'checkout_booking': {
       entity=booking();subject=find(d.users,entity.user_id);need((entity.operator_id||entity.user_id)===u.id&&entity.status==='checked_in','forbidden');
       const instrument=instrumentFor(d,resourceId(entity)),status=instrument.checkout_statuses.find(x=>x.id===a.instrument_status),mode=instrument.modes.find(x=>x.id===a.usage_mode);
@@ -279,8 +294,18 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         const key=JSON.stringify([target.id,change.instrument_id]);need(!seen.has(key),'invalid_input');seen.add(key);
         const previous=certificationFor(d,target.id,change.instrument_id);need(change.revision===(previous?.revision||0),'certification_stale');
         if(u.role==='lab_manager')need((change.expected_unit_revision??0)===(target.unit_revision??0),'unit_changed');
-        const affected=d.bookings.filter(b=>b.user_id===target.id&&b.instrument_id===change.instrument_id&&['pending','booked'].includes(b.status));for(const b of affected)b.qualification_notice_at=stamp;
-        const next={id:previous?.id||uid(),user_id:target.id,instrument_id:change.instrument_id,level:change.level,certified_by:u.id,certified_at:stamp,revision:(previous?.revision||0)+1};
+        const explicit=Object.hasOwn(change,'can_operate');
+        if(explicit){
+          need(system(u)||u.role==='instrument_manager','forbidden');
+          need(typeof change.can_operate==='boolean'&&(!change.can_operate||operatorLevel(change.level)),'invalid_input');
+        }
+        const can_operate=operatorLevel(change.level)&&(explicit?change.can_operate:operatorAuthorized(previous));
+        const affected=d.bookings.filter(b=>b.instrument_id===change.instrument_id&&['pending','booked'].includes(b.status)&&(
+          b.user_id===target.id&&previous?.level!==change.level||
+          b.operator_id===target.id&&operatorAuthorized(previous)!==can_operate
+        ));
+        for(const b of affected)b.qualification_notice_at=stamp;
+        const next={id:previous?.id||uid(),user_id:target.id,instrument_id:change.instrument_id,level:change.level,can_operate,certified_by:u.id,certified_at:stamp,revision:(previous?.revision||0)+1};
         if(previous)Object.assign(previous,next);else d.certifications.push(next);
         d.audit.unshift({id:uid(),action:'set_certifications',instrument_id:next.instrument_id,entity_id:next.id,actor_id:u.id,user_id:target.id,lab_id:target.lab_id,created_at:stamp,detail:{before:source.certifications?.find(c=>c.id===next.id)||null,after:{...next}}});
         results.push({...next});
@@ -297,12 +322,21 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     }
     case 'set_afm_opening': {
       need(system(u),'forbidden');
-      need(typeof a.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(a.time),'invalid_time');
       const item=find(d.instruments,a.instrument_id||DEFAULT_INSTRUMENT);
       need(!usesPreferences(item),'invalid_booking_mode');
-      if(a.mode_revision!==undefined||item.booking_epoch)need(a.mode_revision===item.mode_revision,'stale_request');
-      detail={before:item.sunday_opening,after:a.time};item.sunday_opening=a.time;item.mode_revision++;
-      entity={id:item.id,instrument_id:item.id,time:a.time};break;
+      if(a.mode_revision!==undefined||item.booking_epoch||a.opening_policy!==undefined||item.opening_policy)need(a.mode_revision===item.mode_revision,'stale_request');
+      const before=openingPolicy(item);
+      if(a.opening_policy===undefined){
+        need(typeof a.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(a.time),'invalid_time');
+        const p=openingPolicy(item);p.stages[0].time=a.time;
+        if(item.opening_policy)item.opening_policy=validatedOpeningPolicy(d,p,item.opening_policy);
+        item.sunday_opening=a.time;
+      }else{
+        item.opening_policy=validatedOpeningPolicy(d,a.opening_policy,item.opening_policy);
+        item.sunday_opening=item.opening_policy.stages[0].time;
+      }
+      detail={before,after:openingPolicy(item)};item.mode_revision++;
+      entity={id:item.id,instrument_id:item.id,time:item.sunday_opening,opening_policy:openingPolicy(item)};break;
     }
     case 'request_lab_change': case 'withdraw_lab_change': case 'review_lab_change': {
       ({entity,subject,detail}=unitChange(d,u,action,a,stamp));break;
@@ -323,6 +357,10 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         need(a.confirm===true,'confirmation_required');
         need(lab.id!=='center'&&!d.users.some(x=>x.lab_id===lab.id||x.requested_lab_id===lab.id),'lab_in_use');
         need(![...d.bookings,...d.purchases,...d.extensions,...d.attendance_requests].some(x=>x.lab_id===lab.id&&x.status==='pending'),'lab_in_use');
+        for(const item of d.instruments)if(item.opening_policy?.lab_ids.includes(lab.id)){
+          item.opening_policy.lab_ids=item.opening_policy.lab_ids.filter(id=>id!==lab.id);
+          item.mode_revision++;
+        }
         lab.deleted_at=stamp;lab.deleted_by=u.id;detail={name:lab.name};
       }
       entity={id:lab.id,lab_id:lab.id,name:lab.name};break;

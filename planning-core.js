@@ -25,7 +25,17 @@ export function upgradePlanning(d){for(const k of arrays)d[k]||=[];d.booking_pol
 export const policyFor=(d,id)=>({...defaults,...d.booking_policies?.[id]});
 export const dateException=(d,id,start)=>d.date_exceptions?.find(x=>x.instrument_id===id&&x.date===day(start)&&x.status==='active');
 export function certificationValid(c,start,end=start){return !!c&&c.level!=='none'&&(!c.valid_from||day(start)>=c.valid_from)&&(!c.valid_until||day(end)<=c.valid_until);}
-export function eligibleOperators(d,b,now=Date.now()){return d.users.filter(u=>enabled(u,now)&&d.certifications.some(c=>c.user_id===u.id&&c.instrument_id===b.instrument_id&&c.level==='advanced'&&certificationValid(c,b.start,time(b.end)-1)));}
+// Only records saved before operator authorization existed inherit the old
+// advanced-level permission. Subsequent grants and level changes are explicit.
+export const operatorLevel=level=>level==='basic'||level==='advanced';
+export const operatorAuthorized=c=>operatorLevel(c?.level)&&(
+ Object.hasOwn(c,'can_operate')?c.can_operate===true:c.level==='advanced'
+);
+export function qualifiedOperator(d,u,id,start,end,now=Date.now()){
+ const cert=d.certifications.find(c=>c.user_id===u.id&&c.instrument_id===id);
+ return enabled(u,now)&&!u.blacklisted_at&&operatorAuthorized(cert)&&certificationValid(cert,start,time(end)-1);
+}
+export function eligibleOperators(d,b,now=Date.now()){return d.users.filter(u=>qualifiedOperator(d,u,b.instrument_id,b.start,b.end,now));}
 export function canApprove(d,u,b,now=Date.now()){if(b.user_id===u.id&&!['system_admin','lab_manager'].includes(u.role))return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));}
 export function notice(d,userId,kind,key,message,now,extra={}){if(d.notices.some(x=>x.key===key&&x.user_id===userId&&x.kind===kind))return;const u=d.users.find(x=>x.id===userId);if(!u)return;d.notices.push({id:uid(),user_id:userId,lab_id:u.lab_id,kind,key,message,created_at:new Date(now).toISOString(),...extra});}
 export function notifyManagers(d,lab,kind,key,message,now){for(const u of d.users.filter(u=>enabled(u,now)&&managesLab(u,lab)))notice(d,u.id,kind,key,message,now);}
@@ -38,7 +48,7 @@ export function personalConflicts(d,u,start,end,id,exclude,operatorId){const p=p
 export function validatePlanningSlot(d,u,start,end,now,exclude,id,opts={}){
  upgradePlanning(d);const p=policyFor(d,id),current=d.bookings.find(b=>b.id===exclude),a={...current,...opts};
  const cert=d.certifications.find(c=>c.user_id===u.id&&c.instrument_id===id);need(certificationValid(cert,start,new Date(time(end)-1).toISOString()),'certification_expired');
- if(a.operator_id){const op=find(d.users,a.operator_id),oc=d.certifications.find(c=>c.user_id===op.id&&c.instrument_id===id);need(enabled(op,now)&&oc?.level==='advanced'&&certificationValid(oc,start,new Date(time(end)-1).toISOString()),'operator_unqualified');}
+ if(a.operator_id)need(qualifiedOperator(d,find(d.users,a.operator_id),id,start,end,now),'operator_unqualified');
  const project=a.project_id?find(d.projects,a.project_id):null;if(project)need(project.status==='active'&&project.lab_id===u.lab_id&&day(start)>=project.valid_from&&day(time(end)-1)<=project.valid_until,'project_unavailable');
  const occupiedWindow=bufferWindow(d,{...a,instrument_id:id,start,end});
  need(!d.maintenance_windows.some(w=>w.instrument_id===id&&w.status==='active'&&overlaps(...occupiedWindow,w.start,w.end)),'maintenance_window');

@@ -4,6 +4,50 @@ export const DEFAULT_INSTRUMENT='vero-afm';
 export const LEGACY_WEEKLY='pld';
 export const usesPreferences=i=>i?.booking_mode==='preferences';
 export const validClock=v=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+// Day numbers use the JavaScript convention. Monday belongs to the target
+// booking week and Tuesday through Sunday belong to the preceding week.
+export const openingDayOffset=day=>day>1?day-8:day-1;
+export function openingPolicy(instrument){
+ return structuredClone(instrument?.opening_policy??{
+  stages:[{day:6,time:instrument?.sunday_opening??'00:00'},{day:0,time:'00:00'},{day:1,time:'09:00'}],
+  lab_ids:[],user_ids:[]
+ });
+}
+export function validatedOpeningPolicy(d,policy,prior){
+ if(!Array.isArray(policy?.stages)||policy.stages.length!==3)throw Error('invalid_opening_order');
+ let last=-Infinity;
+ const stages=Array.from(policy.stages,row=>{
+  if(!Number.isInteger(row?.day)||row.day<0||row.day>6||!validClock(row.time))throw Error('invalid_opening_order');
+  const [h,m]=row.time.split(':').map(Number);
+  const minute=openingDayOffset(row.day)*1440+h*60+m;
+  if(minute<=last)throw Error('invalid_opening_order');
+  last=minute;
+  return {day:row.day,time:row.time};
+ });
+ const ids=(values,allowed)=>{
+  if(!Array.isArray(values)||new Set(values).size!==values.length||values.some(id=>typeof id!=='string'||!allowed.has(id)))throw Error('invalid_opening_members');
+  return values.slice();
+ };
+ return {stages,
+  lab_ids:ids(policy.lab_ids,new Set(d.labs.filter(l=>!l.deleted_at).map(l=>l.id))),
+  user_ids:ids(policy.user_ids,new Set(d.users.filter(u=>u.status==='approved'&&!u.blacklisted_at||prior?.user_ids?.includes(u.id)).map(u=>u.id)))};
+}
+export function openingStage(d,user,id=DEFAULT_INSTRUMENT){
+ const instrument=instrumentFor(d,id);
+ if(qualification(d,user.id,id)==='advanced')return 1;
+ const p=instrument?.opening_policy;
+ // Only the approved, effective affiliation is represented by user.lab_id.
+ if(p&&(p.user_ids.includes(user.id)||p.lab_ids.includes(user.lab_id)))return 2;
+ return 3;
+}
+export function instrumentView(i,user,admin){
+ const result={...i,authorized_user_ids:admin?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===user.id)};
+ if(i.opening_policy&&!admin){
+  const p=i.opening_policy;
+  result.opening_policy={stages:p.stages,lab_ids:p.lab_ids.filter(id=>id===user.lab_id),user_ids:p.user_ids.filter(id=>id===user.id)};
+ }
+ return result;
+}
 export function defaultInstrument(){return {id:DEFAULT_INSTRUMENT,booking_mode:'tiered',name:'Vero AFM',location:'',status:'available',access:'approved',authorized_user_ids:[],manager_ids:[],rules:null,modes:[{id:'self',name:'自行操作',en:'Self-operated'},{id:'assisted',name:'委託操作',en:'Assisted service'},{id:'training',name:'教育訓練',en:'Training'}],checkout_statuses:[{id:'normal',name:'正常',en:'Normal',requires_notes:false,blocks_booking:false},{id:'issue',name:'異常但可使用',en:'Issue — usable',requires_notes:true,blocks_booking:false},{id:'stop',name:'故障／停止使用',en:'Fault — stop use',requires_notes:true,blocks_booking:true}]};}
 export function upgradeData(d){
  d.instruments||=[defaultInstrument()];
@@ -84,6 +128,18 @@ export function configureInstrument(d,u,a,existing){
  if(preference_deadline!==undefined)need(validClock(preference_deadline),'invalid_input');
  if(offer_minutes!==undefined)need(Number.isInteger(offer_minutes)&&offer_minutes>=1&&offer_minutes<=1440,'invalid_input');
  const settings={booking_mode,sunday_opening,mode_revision:(existing?.mode_revision||0)+1};
+ if(booking_mode==='tiered'&&a.opening_policy!==undefined){
+  if(existing)need(a.mode_revision===existing.mode_revision,'stale_request');
+  settings.opening_policy=validatedOpeningPolicy(d,a.opening_policy,existing?.opening_policy);
+  settings.sunday_opening=settings.opening_policy.stages[0].time;
+ }else if(existing?.opening_policy){
+  const original=openingPolicy(existing);
+  if(booking_mode==='tiered'&&a.sunday_opening!==undefined&&a.sunday_opening!==existing.sunday_opening){
+   need(a.mode_revision===existing.mode_revision,'stale_request');
+   original.stages[0].time=sunday_opening;
+  }
+  settings.opening_policy=validatedOpeningPolicy(d,original,existing.opening_policy);
+ }
  // Only method changes invalidate an existing booking view. Keep old records unchanged.
  if(switching||existing?.booking_epoch)settings.booking_epoch=(existing?.booking_epoch??0)+(switching?1:0);
  if(preference_deadline!==undefined)settings.preference_deadline=preference_deadline;

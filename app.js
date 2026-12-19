@@ -4,6 +4,7 @@ import {accessFields,bindAccessFields,accessArgs} from './box-access-ui.js';
 import {analyticsCsv,downloadBlob} from './exports.js';
 import {createMyCalendar} from './my-calendar.js';
 import {createSecurityUI} from './security-ui.js';
+import {operatorLevel,operatorAuthorized} from './planning-core.js';
 import {createPlanningUI} from './planning-ui.js';
 import {createAccountUI} from './account-ui.js';
 import {unitPicker,bindUnitPicker} from './unit-picker.js';
@@ -14,10 +15,10 @@ import {createHistoryUI} from './history-import-ui.js';
 import {createUserDirectory} from './user-directory-ui.js';
 import {createWorkflowUI,bookingReviewLabel,reviewRequest} from './workflow-ui.js';
 import {analysisView} from './analytics-ui.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, stampBooking, usesPreferences, instrumentFor, instrumentAdmin, resourceId, certificationLevels, certificationFor, qualification, bookingMethod, selectableInstruments } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, stampBooking, usesPreferences, instrumentFor, instrumentAdmin, resourceId, certificationLevels, certificationFor, qualification, bookingMethod, selectableInstruments, openingPolicy } from './resources.js';
 import { selectionGroups, validateSelection, rangeSelection, nextAvailableDay } from './calendar.js';
 import { Client } from './client.js';
-import { manager, system, manages, labAccess, active, occupied, canSign, listedForBox, afmSundayTime as priorityOpeningTime, afmCalendar, afmOpening, rulesFor, validateSlot, dateKey, plusDays, HOUR } from './model.js';
+import { manager, system, manages, labAccess, active, occupied, canSign, listedForBox, afmCalendar, afmOpening, rulesFor, validateSlot, dateKey, plusDays, HOUR } from './model.js';
 import { labels, errors } from './i18n.js';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -149,7 +150,7 @@ const openTime=ms=>dateKey(ms)+' '+time(ms);
 function afmNotice(){
  if(!instrument()||usesPreferences(instrument())||instrument().sunday_opening===null)return '';
  const window=afmCalendar(d,me(),Date.now(),state.instrument);
- return `<div class="afm-window" role="status"><strong>${t('已開放至','Open until')} ${window.through} 09:00</strong><span>${t('下次開放','Next opening')} ${openTime(window.next)} · ${t('台灣時間','Taipei time')}</span><span>${t('下批時段','Next period')} ${window.from} 09:00 – ${window.to} 09:00</span></div>`;
+ return `<div class="afm-window" role="status" data-stage="${window.stage}"><strong>${t('我的順位','My priority')} · ${stageName(window.stage)}</strong><span>${t('已開放至','Open until')} ${window.through} 09:00</span><span>${t('下次開放','Next opening')} ${openTime(window.next)} · ${t('台灣時間','Taipei time')}</span><span>${t('下批時段','Next period')} ${window.from} 09:00 – ${window.to} 09:00</span></div>`;
 }
 function calendarView(){
  if(!state.instrument)return noInstruments();
@@ -192,15 +193,110 @@ function optionEditor(kind,items){return `<div class="option-editor" data-kind="
 function optionRow(kind,o={}){return `<div class="option-row" data-option-kind="${kind}" data-option-id="${esc(o.id||'')}"><div class="option-text"><input name="${kind}_name" value="${esc(o.name||'')}" placeholder="${t('選項名稱','Option name')}" aria-label="${t('選項名稱','Option name')}" maxlength="100" required><input name="${kind}_en" value="${esc(o.en||'')}" placeholder="English" aria-label="English label" maxlength="100"></div>${kind==='checkout_statuses'?`<label><input type="checkbox" data-option-flag="requires_notes" ${o.requires_notes?'checked':''}>${t('必填說明','Require notes')}</label><label><input type="checkbox" data-option-flag="blocks_booking" ${o.blocks_booking?'checked':''}>${t('暫停預約','Pause booking')}</label>`:''}${button('×','remove-option','','icon-btn',`type="button" aria-label="${t('移除選項','Remove option')}"`)}</div>`;}
 function instrumentSettingsView(){const i=instrument(),r=rulesFor(d,me(),i.id);if(!management()||!instrumentAdmin(me(),i))return empty();return head(t('儀器設定','Instrument settings'),'')+instrumentBar()+`<div class="settings-grid">${panel(t('儀器資料','Instrument details'),`<div class="rule-values"><div>${t('名稱','Name')}<b>${esc(i.name)}</b></div><div>${t('預約方式','Booking method')}<b>${bookingModeName(i.booking_mode)}</b></div><div>${t('位置','Location')}<b>${esc(i.location||'—')}</b></div><div>${t('狀態','Status')}<b>${i.status==='available'?t('開放預約','Available'):label(i.status)}</b></div><div>${t('預約資格','Booking access')}<b>${t('依個人儀器認證','Individual instrument certification')}</b></div><div>${t('一般開放時段','Standard hours')}<b>${r.start_hour}:00–${r.end_hour}:00</b></div></div>${button(t('編輯儀器','Edit instrument'),'edit-instrument',i.id,'')}`)}${panel(t('簽退選單','Check-out options'),`<h3>${t('使用模式','Usage modes')}</h3><div class="option-summary">${i.modes.map(o=>badge('available',optionName(o))).join('')}</div><h3>${t('儀器狀態','Instrument conditions')}</h3><div class="option-summary">${i.checkout_statuses.map(o=>badge(o.blocks_booking?'inspection':'available',optionName(o))).join('')}</div>${button(t('編輯選單','Edit options'),'edit-instrument',i.id)}`)}</div>`;}
 const bookingModeName=value=>value==='preferences'?t('志願登記','Ranked preferences'):t('分級開放','Staged opening');
+// These days run from the previous Tuesday to the Monday of the booking week.
+const openingDays=[2,3,4,5,6,0,1];
+const openingDayName=day=>{
+ const name=t(['週日','週一','週二','週三','週四','週五','週六'],['Sun','Mon','Tue','Wed','Thu','Fri','Sat'])[day];
+ return (day===1?t('當週','This '):t('前一週','Previous '))+name;
+};
+const stageName=n=>t(['第一階段','第二階段','第三階段'][n-1],'Stage '+n);
+const stageAudience=n=>[
+ t('進階使用者','Advanced users'),
+ t('指定實驗室或使用者','Selected labs or users'),
+ t('其餘一般及代工使用者','All other standard and assisted users')
+][n-1];
+const openingInterval=()=>t('台北時間。每批可預約當週一 09:00 至下週一 09:00 前的時段。','Taipei time. All stages cover the week starting Monday at 09:00 and ending just before the next Monday at 09:00.');
+function openingMembers(policy){
+ const labs=new Map(d.labs.map(l=>[l.id,l.name]));
+ const people=new Map(d.users.filter(u=>u.lab_id&&u.status==='approved'&&!u.blacklisted_at).map(u=>[u.id,u]));
+ for(const u of d.priority_members||[])people.set(u.id,u);
+ // Never silently discard an existing assignment if a name is no longer listed.
+ for(const id of policy.lab_ids)if(!labs.has(id))labs.set(id,labname(id));
+ for(const id of policy.user_ids)if(!people.has(id))people.set(id,{id,name:username(id)});
+ function list(title,name,rows,ids){
+  const selected=new Set(ids);
+  const labels=rows.map(([id,text,unit])=>`<label class="check-row"><input type="checkbox" name="${name}" value="${esc(id)}" ${selected.has(id)?'checked':''}><span>${esc(text)}${unit?`<small>${esc(unit)}</small>`:''}</span></label>`).join('');
+  return `<div role="group" aria-label="${title}"><strong>${title}</strong><div class="box-members">${labels}<small data-opening-empty ${rows.length?'hidden':''}>${t('找不到符合的項目','No matches')}</small></div></div>`;
+ }
+ return `<details class="opening-members box-access-set" data-opening-members>
+  <summary>${t('指定第二階段名單','Select stage 2 participants')} <span data-opening-count aria-live="polite"></span></summary>
+  <p>${t('可複選。符合任一項即可提前預約，仍須具備此儀器的有效認證。','Select any number of labs or people. One match is enough. Valid instrument certification is still required.')}</p>
+  <input type="search" data-opening-search class="search" aria-label="${t('搜尋實驗室或姓名','Search labs or names')}" placeholder="${t('搜尋實驗室或姓名','Search labs or names')}">
+  <div class="form-grid">
+   ${list(t('實驗室／單位','Labs / units'),'opening_lab_ids',[...labs],policy.lab_ids)}
+   ${list(t('使用者','Users'),'opening_user_ids',[...people.values()].map(u=>[u.id,u.name,u.lab_id?labname(u.lab_id):'']),policy.user_ids)}
+  </div>
+ </details>`;
+}
+function openingFields(i,firstName){
+ const legacy=i?.sunday_opening===null;
+ const policy=openingPolicy(i||defaultInstrument());
+ const days=openingDays.map(day=>[String(day),openingDayName(day)]);
+ const rows=policy.stages.map(({day,time},index)=>{
+  const number=index+1,name=index===0?firstName:'opening_time_'+number,stage=stageName(number);
+  return `<div class="opening-row">
+   <div class="opening-target"><strong>${stage}</strong><span>${stageAudience(number)}</span></div>
+   ${field(t('星期','Day'),`<select aria-label="${stage} ${t('星期','day')}" name="opening_day_${number}" required>${options(days,String(day))}</select>`)}
+   ${field(t('開放時間','Opens at'),`<input aria-label="${stage} ${t('開放時間','opening time')}" type="time" step="60" name="${name}" value="${legacy&&index===0?'':esc(time)}" ${legacy&&index===0?'':'required'}>`)}
+  </div>${index===1?openingMembers(policy):''}`;
+ }).join('');
+ return `<div class="opening-editor" data-opening-editor>
+  <p>${openingInterval()}</p>
+  ${legacy?`<p>${t('目前不限週次。填入第一階段時間才會啟用分級開放。','Currently unrestricted. Set the first opening time to enable the three stages.')}</p>`:''}
+  ${rows}<div class="opening-order-error" role="alert" hidden></div>
+ </div>`;
+}
+function readOpening(formData,firstName){
+ if(!formData.get(firstName))return null;
+ const stages=[1,2,3].map(n=>({day:Number(formData.get('opening_day_'+n)),time:formData.get(n===1?firstName:'opening_time_'+n)}));
+ return {stages,lab_ids:formData.getAll('opening_lab_ids'),user_ids:formData.getAll('opening_user_ids')};
+}
+function bindOpeningFields(form,firstName){
+ const editor=form.querySelector('[data-opening-editor]'),search=editor.querySelector('[data-opening-search]');
+ const first=form.elements[firstName],error=editor.querySelector('.opening-order-error');
+ function checkOrder(){
+  const disabled=first.disabled||(!first.required&&!first.value);
+  for(const el of editor.querySelectorAll('select,input'))if(el!==first)el.disabled=disabled;
+  let previous=-1,invalid=false;
+  for(const n of [1,2,3]){
+   const clock=form.elements[n===1?firstName:'opening_time_'+n];
+   const day=Number(form.elements['opening_day_'+n].value);
+   const minute=openingDays.indexOf(day)*1440+clock.valueAsNumber/60000;
+   const conflict=!disabled&&minute<=previous;
+   const message=conflict?err(Error('invalid_opening_order')):'';
+   clock.setCustomValidity(message);clock.setAttribute('aria-invalid',String(conflict));
+   if(conflict)invalid=true;
+   previous=minute;
+  }
+  error.hidden=!invalid;error.textContent=invalid?err(Error('invalid_opening_order')):'';
+ }
+ function updateCount(){
+  const amount=key=>editor.querySelectorAll('input[name="opening_'+key+'_ids"]:checked').length;
+  const labs=amount('lab'),users=amount('user');
+  editor.querySelector('[data-opening-count]').textContent=t(labs+' 個單位 · '+users+' 位使用者',labs+' labs · '+users+' people');
+ }
+ search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
+ search.oninput=()=>{
+  const q=search.value.trim().toLowerCase();
+  for(const group of editor.querySelectorAll('.box-members')){
+   let found=false;
+   for(const label of group.querySelectorAll('.check-row')){
+    label.hidden=!label.textContent.toLowerCase().includes(q);
+    if(!label.hidden)found=true;
+   }
+   group.querySelector('[data-opening-empty]').hidden=found;
+  }
+ };
+ editor.addEventListener('input',e=>{if(e.target.type==='time'||e.target.tagName==='SELECT')checkOrder();});
+ editor.addEventListener('change',e=>{if(e.target.type==='checkbox')updateCount();else checkOrder();});
+ updateCount();checkOrder();
+ return checkOrder;
+}
 function bookingModeFields(i){
  const modes=[['',t('請選擇預約方式','Choose a booking method')],...['tiered','preferences'].map(key=>[key,bookingModeName(key)])];
- const legacy=i?.sunday_opening===null;
  return field(t('預約方式（必填）','Booking method (required)'),`<select name="booking_mode" required>${options(modes,i?.booking_mode||'')}</select>`)+
  `<div data-method="tiered" hidden>
-  <div class="form-grid">${field(t('進階與管理者 · 週六開放','Advanced and managers · Saturday'),`<input name="sunday_opening" type="time" step="60" value="${legacy?'':esc(i?.sunday_opening||'00:00')}" ${legacy?'':'required'}>`)}
-  ${field(t('代工 · 週日開放','Assisted · Sunday'),'<input type="time" value="09:00" disabled>')}
-  ${field(t('一般 · 週一開放','Standard · Monday'),'<input type="time" value="09:00" disabled>')}</div>
-  <p class="note">${legacy?t('週六時刻留空會沿用原先不限週次的設定。','Leave the Saturday time blank to keep the existing unrestricted booking horizon.'):t('台北時間。三批皆預約週一 09:00 至下週一 09:00 的時段，先到先得。','Taipei time. All three groups book the same Monday 09:00 to Monday 09:00 period, first come, first served.')}</p>
+  ${openingFields(i,'sunday_opening')}
  </div>
  <div data-method="preferences" hidden>
   <div class="form-grid">${field(t('週一志願截止時間','Monday deadline'),`<input name="preference_deadline" type="time" step="60" required value="${esc(i?.preference_deadline||'18:00')}">`)}
@@ -210,11 +306,13 @@ function bookingModeFields(i){
 }
 function bindBookingMode(){
  const form=$('#dialog form'),select=form.elements.booking_mode;
+ const checkOpening=bindOpeningFields(form,'sunday_opening');
  function show(){
   for(const group of form.querySelectorAll('[data-method]')){
    group.hidden=group.dataset.method!==select.value;
    for(const el of group.querySelectorAll('[name]'))el.disabled=group.hidden;
   }
+  checkOpening();
  }
  select.onchange=show;show();
 }
@@ -229,7 +327,11 @@ function modeSubmission(f,current){
   }
  }
  const args={booking_mode,mode_revision:current?.mode_revision,previous_booking_mode:current?.booking_mode,confirm_booking_mode:!!switching};
- if(booking_mode==='tiered')args.sunday_opening=f.get('sunday_opening')||null;
+ if(booking_mode==='tiered'){
+  const policy=readOpening(f,'sunday_opening');
+  if(policy)args.opening_policy=policy;
+  else args.sunday_opening=null;
+ }
  else{
   const deadline=f.get('preference_deadline'),minutes=Number(f.get('offer_minutes'));
   if(!current||switching||deadline!==(current.preference_deadline||'18:00'))args.preference_deadline=deadline;
@@ -248,17 +350,50 @@ function approvalsView(){return approvalsViewBase()+wf.attendancePanel();}
 function certLabel(level){return ({none:t('未認證','Not certified'),assisted:t('代工','Assisted only'),basic:t('一般','Standard'),advanced:t('進階','Advanced')})[level]||'—';}
 function methodLabel(method){return method==='assisted'?t('代工預約','Assisted booking'):method==='self'?t('自行操作','Self-operated'):'—';}
 function qualificationBanner(){const level=qualification(d,me().id,state.instrument);return `<div class="qualification-banner ${level==='none'?'uncertified':''}"><div>${badge(level,certLabel(level))}<span>${level==='none'?t('尚未取得此儀器資格，請聯絡直屬實驗室管理者。','You are not certified for this instrument. Contact your lab manager.'):level==='assisted'?t('僅可預約代工服務','Assisted service bookings only'):level==='basic'?t('自行操作 · 一般開放時段','Self-operated · standard hours'):t('自行操作 · 可依規則使用進階時段','Self-operated · advanced hours as permitted')}</span></div>${management()?button(t('管理認證','Manage certification'),'member-certifications',me().id):''}</div>`;}
+function certificationCell(u,i,scoped){
+ const displayName=user=>scoped?user.name:username(user.id);
+ const c=certificationFor(d,u.id,i.id),key=JSON.stringify([u.id,i.id]),draft=state.certDraft.get(key);
+ const value=draft?.level||c?.level||'none',editable=scoped?me().id!==u.id:manages(me(),u);
+ const mayGrant=editable&&(scoped||system(me()));
+ const checked=operatorLevel(value)&&(draft?.can_operate??operatorAuthorized(c));
+ const labelText=t('代工操作員','Assisted-service operator');
+ return `<td><select data-cert-user="${esc(u.id)}" data-cert-instrument="${esc(i.id)}" aria-label="${esc(displayName(u)+' · '+i.name)}" class="cert-select ${value} ${draft?'changed':''}" ${editable?'':'disabled'}>${options(certificationLevels.map(v=>[v,certLabel(v)]),value)}</select>
+ <label class="check-row"><input type="checkbox" data-cert-operator="${esc(u.id)}" data-cert-instrument="${esc(i.id)}" aria-label="${esc(displayName(u)+' · '+i.name+' · '+labelText)}" ${checked?'checked':''} ${mayGrant&&operatorLevel(value)?'':'disabled'}>${labelText}</label>
+ <small title="${esc(c?username(c.certified_by)+' · '+fmt(c.certified_at):'')}">${c?t('更新','Updated')+' '+fmt(c.certified_at):t('尚無認證紀錄','No certification record')}</small>${scoped&&editable&&c?`<small>${esc(c.valid_until||t('未設定期限','No expiry'))}</small>`+button(t('設定／續證','Set / renew'),'plan-validity',c.id):''}</td>`;
+}
+function certificationAuditLabel(cert){
+ const level=certLabel(cert?.level||'none');
+ return operatorAuthorized(cert)?level+t('、可代工',' + operator'):level;
+}
 function certificationsView(){
  const scoped=me().role==='instrument_manager';
  const instruments=scoped?d.instruments.filter(i=>me().managed_instrument_ids?.includes(i.id)):d.instruments;
  const members=scoped?d.certification_members||[]:d.users;
  const displayName=u=>scoped?u.name:username(u.id);
- return head(t('儀器認證','Instrument certification'),scoped?t('只顯示負責的儀器，自己的認證由其他管理者設定。','Only assigned instruments are shown. Another administrator manages your own certification.'):system(me())?t('逐人設定各儀器資格','Set each member’s instrument qualification'):t('僅可設定直屬一般成員','Manage your lab’s members'))+`<div class="cert-legend"><span><b>${certLabel('none')}</b> ${t('不可預約','No booking')}</span><span><b>${certLabel('assisted')}</b> ${t('僅代工','Assisted only')}</span><span><b>${certLabel('basic')}</b> ${t('一般時段自操','Standard-hours self-use')}</span><span><b>${certLabel('advanced')}</b> ${t('含規則允許的進階時段','Includes permitted advanced hours')}</span></div><div class="cert-toolbar"><div class="toolbar-group"><input id="cert-search" type="search" aria-label="${t('搜尋成員','Search members')}" placeholder="${scoped?t('搜尋姓名','Search name'):t('搜尋姓名或信箱','Search name or email')}" value="${esc(state.certSearch)}">${scoped||system(me())?`<select id="cert-lab" aria-label="${t('篩選實驗室','Filter lab')}">${options([['',t('所有實驗室','All labs')],...d.labs.map(l=>[l.id,labname(l.id)])],state.certLab)}</select>`:''}</div><div class="toolbar-group"><span id="cert-change-count" role="status"></span>${button(t('捨棄變更','Discard'),'discard-certifications','','secondary small','id="discard-certifications"')}${button(t('儲存認證','Save certification'),'save-certifications','','','id="save-certifications"')}</div></div><section class="panel table-scroll cert-table"><table class="table"><thead><tr><th>${t('成員 / 單位','Member / lab')}</th>${instruments.map(i=>`<th>${esc(i.name)}${i.status!=='available'?`<small>${label(i.status)}</small>`:''}</th>`).join('')}</tr></thead><tbody>${members.map(u=>`<tr data-cert-member="${esc(u.id)}"><th scope="row"><strong>${esc(displayName(u))}</strong><small>${esc(labname(u.lab_id))}${scoped?'':' · '+label(u.role)}</small>${!active(u)?badge('disabled',label(u.status)):''}</th>${instruments.map(i=>{const c=certificationFor(d,u.id,i.id),key=JSON.stringify([u.id,i.id]),value=state.certDraft.get(key)?.level||c?.level||'none',editable=scoped?me().id!==u.id:manages(me(),u);return `<td><select data-cert-user="${esc(u.id)}" data-cert-instrument="${esc(i.id)}" aria-label="${esc(displayName(u)+' · '+i.name)}" class="cert-select ${value} ${state.certDraft.has(key)?'changed':''}" ${editable?'':'disabled'}>${options(certificationLevels.map(v=>[v,certLabel(v)]),value)}</select><small title="${esc(c?username(c.certified_by)+' · '+fmt(c.certified_at):'')}">${c?t('更新','Updated')+' '+fmt(c.certified_at):t('尚無認證紀錄','No certification record')}</small>${scoped&&editable&&c?`<small>${esc(c.valid_until||t('未設定期限','No expiry'))}</small>`+button(t('設定／續證','Set / renew'),'plan-validity',c.id):''}</td>`;}).join('')}</tr>`).join('')}</tbody></table><div id="cert-empty" class="empty-state" hidden>${t('找不到符合的成員','No matching members')}</div></section>`;}
+ return head(t('儀器認證','Instrument certification'),scoped?t('只顯示負責的儀器，自己的認證由其他管理者設定。','Only assigned instruments are shown. Another administrator manages your own certification.'):system(me())?t('逐人設定各儀器資格','Set each member’s instrument qualification'):t('僅可設定直屬一般成員','Manage your lab’s members'))+`<div class="cert-legend"><span><b>${certLabel('none')}</b> ${t('不可預約','No booking')}</span><span><b>${certLabel('assisted')}</b> ${t('僅代工','Assisted only')}</span><span><b>${certLabel('basic')}</b> ${t('一般時段自操','Standard-hours self-use')}</span><span><b>${certLabel('advanced')}</b> ${t('含規則允許的進階時段','Includes permitted advanced hours')}</span><span><b>${t('代工操作員','Operator')}</b> ${t('一般或進階成員可另行授權，不影響預約順位。','Authorize a basic or advanced member separately. Booking priority stays the same.')}</span></div><div class="cert-toolbar"><div class="toolbar-group"><input id="cert-search" type="search" aria-label="${t('搜尋成員','Search members')}" placeholder="${scoped?t('搜尋姓名','Search name'):t('搜尋姓名或信箱','Search name or email')}" value="${esc(state.certSearch)}">${scoped||system(me())?`<select id="cert-lab" aria-label="${t('篩選實驗室','Filter lab')}">${options([['',t('所有實驗室','All labs')],...d.labs.map(l=>[l.id,labname(l.id)])],state.certLab)}</select>`:''}</div><div class="toolbar-group"><span id="cert-change-count" role="status"></span>${button(t('捨棄變更','Discard'),'discard-certifications','','secondary small','id="discard-certifications"')}${button(t('儲存認證','Save certification'),'save-certifications','','','id="save-certifications"')}</div></div><section class="panel table-scroll cert-table"><table class="table"><thead><tr><th>${t('成員 / 單位','Member / lab')}</th>${instruments.map(i=>`<th>${esc(i.name)}${i.status!=='available'?`<small>${label(i.status)}</small>`:''}</th>`).join('')}</tr></thead><tbody>${members.map(u=>`<tr data-cert-member="${esc(u.id)}"><th scope="row"><strong>${esc(displayName(u))}</strong><small>${esc(labname(u.lab_id))}${scoped?'':' · '+label(u.role)}</small>${!active(u)?badge('disabled',label(u.status)):''}</th>${instruments.map(i=>certificationCell(u,i,scoped)).join('')}</tr>`).join('')}</tbody></table><div id="cert-empty" class="empty-state" hidden>${t('找不到符合的成員','No matching members')}</div></section>`;}
 function bindCertifications(){
  if(!$('#cert-search'))return;
  const filter=()=>{let count=0;document.querySelectorAll('[data-cert-member]').forEach(row=>{const u=(d.certification_members||d.users).find(u=>u.id===row.dataset.certMember);row.hidden=!!(state.certLab&&u.lab_id!==state.certLab)||!((u.name+' '+(u.email||'')+' '+username(u.id)).toLowerCase().includes(state.certSearch.toLowerCase()));if(!row.hidden)count++;});$('#cert-empty').hidden=!!count;};
  $('#cert-search').oninput=e=>{state.certSearch=e.target.value;filter();};if($('#cert-lab'))$('#cert-lab').onchange=e=>{state.certLab=e.target.value;filter();};
- document.querySelectorAll('[data-cert-user]').forEach(select=>select.onchange=()=>{const user_id=select.dataset.certUser,instrument_id=select.dataset.certInstrument,c=certificationFor(d,user_id,instrument_id),key=JSON.stringify([user_id,instrument_id]);if(select.value===(c?.level||'none'))state.certDraft.delete(key);else state.certDraft.set(key,{user_id,instrument_id,level:select.value,revision:c?.revision||0,expected_unit_revision:d.users.find(u=>u.id===user_id)?.unit_revision??0});select.className='cert-select '+select.value+(state.certDraft.has(key)?' changed':'');updateCertificationCount();});filter();updateCertificationCount();
+ document.querySelectorAll('[data-cert-user]').forEach(select=>{
+  const user_id=select.dataset.certUser,instrument_id=select.dataset.certInstrument;
+  const c=certificationFor(d,user_id,instrument_id),key=JSON.stringify([user_id,instrument_id]);
+  const operator=select.closest('td').querySelector('[data-cert-operator]');
+  const mayGrant=!select.disabled&&(system(me())||me().role==='instrument_manager');
+  const change=()=>{
+   const level=select.value,allowed=operatorLevel(level);
+   if(!allowed)operator.checked=false;
+   else if(operator.disabled)operator.checked=operatorAuthorized(c);
+   operator.disabled=!mayGrant||!allowed;
+   if(level===(c?.level||'none')&&(!mayGrant||operator.checked===operatorAuthorized(c)))state.certDraft.delete(key);
+   else state.certDraft.set(key,{user_id,instrument_id,level,...(mayGrant?{can_operate:operator.checked}:{}),
+    revision:state.certDraft.get(key)?.revision??c?.revision??0,expected_unit_revision:d.users.find(u=>u.id===user_id)?.unit_revision??0});
+   select.className='cert-select '+level+(state.certDraft.has(key)?' changed':'');
+   updateCertificationCount();
+  };
+  select.onchange=change;
+  operator.onchange=change;
+ });filter();updateCertificationCount();
 }
 function updateCertificationCount(){const count=state.certDraft.size;$('#cert-change-count').textContent=count?t(count+' 項未儲存',count+' unsaved changes'):t('已儲存','Saved');$('#save-certifications').disabled=!count;$('#discard-certifications').disabled=!count;}
 
@@ -283,10 +418,14 @@ function bindAnalytics(){
 function usersView(){return accounts.requests()+directory.view();}
 function settingsViewBase(){const r=rulesFor(d,me()),g=d.rules.global;return head(t('預約規則','Booking rules'),system(me())?t('設定全系統使用時段與審核權限。','Set system-wide access hours and approval authority.'):t('設定本實驗室規則；主系統限制仍優先適用。','Set lab rules. System-wide restrictions still take precedence.'))+`<div class="settings-grid">${panel(t('目前生效規則','Effective rules'),`<div class="rule-values"><div>${t('一般開放時段','Standard hours')}<b>${r.start_hour}:00–${r.end_hour}:00</b></div><div>${t('單次預約上限','Session limit')}<b>${r.max_hours} ${t('小時','hours')}</b></div><div>${t('週末','Weekends')}<b>${label(r.weekend)}</b></div><div>${t('一般時段以外','After hours')}<b>${label(r.evening)}</b></div><div>${t('延長批准權限','Extension approver')}<b>${label(r.extension_role)}</b></div><div>${t('每小時費率','Hourly rate')}<b>${money(g.hourly_rate)}</b></div></div>${button(t('修改規則','Edit rules'),'rules','','')}`,t('時段依各儀器認證；一般使用者的預約仍須送審。','Hours follow instrument certification; members still need approval.'))}${panel(t('Google 日曆','Google Calendar'),`<p>${d.calendarMode==='google'?t('已啟用後臺同步。','Server synchronization is enabled.'):t('尚未連線','Not connected')}</p><p class="note">${t('未核准申請不建立事件。取消或延長會更新同一筆事件；同步失敗保留紀錄並重試。','Pending requests create no events. Cancellations and extensions update the same event. Failed syncs are retained and retried.')}</p>${system(me())&&d.calendar_jobs.length?`<div class="history-list">${d.calendar_jobs.map(j=>`<div class="history-row">${esc(j.booking_id.slice(0,8))} · ${j.operation==='delete'?t('刪除','Delete'):t('建立 / 更新','Create / update')} ${badge(j.status,calendarLabel(j.status))} ${j.status==='failed'?button(t('重試','Retry'),'retry',j.id):''}</div>`).join('')}</div>`:''}`)}</div>`;}
 function settingsView(){
- const timing=d.instruments.filter(i=>!usesPreferences(i)&&i.sunday_opening!==null).map(i=>panel(esc(i.name)+t(' 預約開放時間',' booking window'),
-  `<div class="rule-values"><div>${t('進階使用者與管理者','Advanced users and managers')}<b>${t('週六','Sat')} ${priorityOpeningTime(d,i.id)}</b></div><div>${t('代工','Assisted')}<b>${t('週日','Sun')} 09:00</b></div><div>${t('一般','Standard')}<b>${t('週一','Mon')} 09:00</b></div></div>
-  <p class="note">${t('台灣時間。三批皆預約週一 09:00 至下週一 09:00 的時段。下週一 09:00 起屬下一週，原有預約保留。','Taipei time. All three groups book the same week. A new week begins each Monday at 09:00. Existing bookings remain valid.')}</p>
-  ${system(me())?button(t('設定週六開放時間','Set Saturday opening'),'afm-opening',i.id):''}`)).join('');
+ const timing=d.instruments.filter(i=>!usesPreferences(i)).map(i=>{
+  const policy=openingPolicy(i);
+  const summary=i.sunday_opening===null?t('目前不限週次','No weekly restriction'):
+   `<div class="rule-values">${policy.stages.map(({day,time},index)=>`<div><span>${stageName(index+1)} · ${stageAudience(index+1)}</span><b>${openingDayName(day)} ${esc(time)}</b></div>`).join('')}</div>
+   <p class="note">${openingInterval()}</p>`;
+  return panel(esc(i.name)+t(' 預約開放時間',' booking window'),summary,
+   '',system(me())?button(t('設定分級開放','Edit stages'),'afm-opening',i.id):'');
+ }).join('');
  return settingsViewBase()+timing+wf.notifications();
 }
 function table(headers,rows){return rows.length?`<section class="panel table-scroll"><table class="table"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></section>`:empty();}
@@ -295,7 +434,7 @@ function recordsView(){
  if(state.tab==='bookings')content=table([t('使用者 / 時段','Member / session'),t('狀態 / 日曆','Status / calendar'),t('實際簽到','Actual check-in'),t('實際簽退','Actual check-out'),t('紀錄 / 負責人','Notes / responsible manager')],d.bookings.filter(b=>!b.private&&scope(b)).map(b=>`<tr><td>${esc(username(b.user_id))}<small>${esc(b.instrument_name||iname(b.instrument_id))} · ${range(b)}</small>${b.booking_method?`<small>${methodLabel(b.booking_method)} · ${certLabel(b.qualification_at_booking)}</small>`:''}</td><td>${badge(b.status)}<small>${calendarLabel(b.calendar_status||'awaiting_approval')}</small></td><td>${fmt(b.checked_in_at)}</td><td>${fmt(b.checked_out_at)}</td><td class="wrap">${esc(optionName(b.instrument_status))} · ${esc(optionName(b.usage_mode))}<small>${esc(b.notes||b.reason||'')}</small><small>${esc(b.responsible_id?username(b.responsible_id):'—')}</small>${(b.user_id===me().id||b.operator_id===me().id)&&['booked','checked_in','completed','no_show','released'].includes(b.status)&&Date.now()>+new Date(b.start)?button(t('出勤補登','Correct attendance'),'attendance-request',b.id):''}</td></tr>`));
  if(state.tab==='probes')content=table([t('耗材','Probe'),t('拿取人 / 登記者','Holder / operator'),t('領用 / 歸還','Taken / returned'),t('狀況 / 備註','Condition / notes')],d.usages.filter(scope).map(x=>`<tr><td>${esc(d.probes.find(p=>p.id===x.probe_id)?.serial||x.probe_id)}</td><td>${esc(username(x.user_id))}<small>${esc(username(x.actor_id))}</small></td><td>${fmt(x.taken_at)}<small>${fmt(x.returned_at)}</small></td><td>${x.condition?label(x.condition):'—'}<small class="wrap">${esc(x.notes)}</small></td></tr>`));
  if(state.tab==='requests')content=`<h2 class="section-title">${t('耗材購買','Purchases')}</h2>${requestTable(d.purchases.filter(scope),'purchase')}<h2 class="section-title">${t('延長預約','Extensions')}</h2>${requestTable(d.extensions.filter(scope),'extension')}`;
- if(state.tab==='audit')content=table([t('時間','Time'),t('操作者','Actor'),t('動作','Action'),t('對象','Subject'),t('紀錄編號','Record ID')],d.audit.filter(x=>management()||x.user_id===me().id||x.actor_id===me().id).map(x=>`<tr><td>${fmt(x.created_at)}</td><td>${esc(username(x.actor_id))}</td><td>${label(x.action)}${x.action==='set_certifications'?`<small>${esc(iname(x.instrument_id))} · ${certLabel(x.detail?.before?.level||'none')} → ${certLabel(x.detail?.after?.level||'none')}</small>`:''}</td><td>${esc(username(x.user_id))}</td><td class="mono">${esc(x.entity_id?.slice(0,8))}</td></tr>`));
+ if(state.tab==='audit')content=table([t('時間','Time'),t('操作者','Actor'),t('動作','Action'),t('對象','Subject'),t('紀錄編號','Record ID')],d.audit.filter(x=>management()||x.user_id===me().id||x.actor_id===me().id).map(x=>`<tr><td>${fmt(x.created_at)}</td><td>${esc(username(x.actor_id))}</td><td>${label(x.action)}${x.action==='set_certifications'?`<small>${esc(iname(x.instrument_id))} · ${certificationAuditLabel(x.detail?.before)} → ${certificationAuditLabel(x.detail?.after)}</small>`:''}</td><td>${esc(username(x.user_id))}</td><td class="mono">${esc(x.entity_id?.slice(0,8))}</td></tr>`));
  return head(management()?t('管理紀錄','Management records'):t('個人紀錄','My records'),management()?(system(me())?t('全系統預約、出勤、耗材與操作歷程。','System-wide reservations, attendance, probes and activity.'):t('直屬實驗室的使用歷程與核准責任。','Your lab’s usage history and approval responsibility.')):t('僅顯示與你相關的使用與操作紀錄。','Only your usage and related actions are shown.'))+`<div class="toolbar"><div class="tabs">${tabs.map(([k,v])=>`<button data-tab="${k}" class="${state.tab===k?'active':''}">${v}</button>`).join('')}</div></div>${content}`;
 }
 function conditionDialog(id,returning=false){modal(returning?t('歸還耗材','Return item'):t('更新耗材狀況','Update item condition'),`${field(t('狀況','Condition'),`<select name="condition">${options(['good','worn','contaminated','damaged'].map(x=>[x,label(x)]),d.probes.find(p=>p.id===id).condition)}</select>`)}${field(t('使用與檢查備註','Usage and inspection notes'),'<textarea name="notes" maxlength="2000"></textarea>')}<p class="note">${t('回報已損壞時，會結束領用並轉入待檢查，保留歷史紀錄。','Reporting damage ends the sign-out and moves the item to inspection. Its history is retained.')}</p>`,f=>run(returning?'return_probe':'probe_condition',{id,condition:f.get('condition'),notes:f.get('notes')}));}
@@ -373,7 +512,13 @@ async function releaseAction(action,id,el,event){
  if(action==='probe-detail'){const p=d.probes.find(p=>p.id===id);modal(`${esc(p.slot)} · ${esc(p.serial)}`,probeCard(p));return true;}
  if(action==='afm-opening'){
   const item=instrumentFor(d,id);if(!item||usesPreferences(item))throw Error('invalid_booking_mode');
-  modal(esc(item.name)+' · '+t('設定週六開放時間','Set Saturday opening'),field(t('週六開放時刻（台灣時間）','Saturday opening (Taipei time)'),`<input type="time" name="opening" required step="60" value="${priorityOpeningTime(d,id)}">`),f=>run('set_afm_opening',{instrument_id:id,mode_revision:item.mode_revision,time:f.get('opening')}));
+  if(!system(me()))throw Error('forbidden');
+  modal(esc(item.name)+' · '+t('設定分級開放','Edit stages'),openingFields(item,'opening'),f=>{
+   const opening_policy=readOpening(f,'opening');
+   if(opening_policy)return run('set_afm_opening',{instrument_id:id,mode_revision:item.mode_revision,opening_policy});
+  });
+  $('#dialog').classList.add('wide-dialog');
+  bindOpeningFields($('#dialog form'),'opening');
   return true;
  }
  if(action==='manage-labs'){

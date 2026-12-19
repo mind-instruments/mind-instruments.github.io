@@ -70,4 +70,28 @@
 .box-access-set .box-members{max-height:12rem;margin-bottom:.6rem}
 .box-access-set .check-row{font-size:.88rem}
 .box-access-set [data-pick]{padding:.7rem;border:1px solid var(--line);border-radius:10px}
+.opening-editor{min-width:0;margin-bottom:1rem;padding:.8rem 1rem;background:var(--paper);border:1px solid var(--line);border-radius:.75rem}
+.opening-editor p{font-size:.82rem;color:var(--ink);line-height:1.6;margin:0 0 .6rem}
+.opening-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr);align-items:center;gap:.8rem;padding:.7rem 0;border-top:1px solid var(--line)}
+.opening-row .field{margin:0;min-width:0}
+.opening-row .field input,.opening-row .field select{background:var(--white);min-width:0;max-width:100%;padding:.5rem;min-height:42px}
+.opening-target{display:grid;gap:.2rem;font-size:.85rem}
+.opening-target strong,.opening-members summary{color:var(--green)}
+.opening-editor .opening-members{padding:.5rem .65rem;margin:0 0 .8rem;border:1px solid var(--line);border-radius:.6rem;background:var(--white)}
+.opening-editor .opening-members summary{margin:0;padding:.35rem;cursor:pointer}
+.opening-members [data-opening-count]{font-weight:400;margin-left:.3rem;color:var(--ink)}
+.opening-members .form-grid{grid-template-columns:repeat(2,minmax(0,1fr));font-size:.85rem}
+.opening-members .box-members{margin-top:.35rem}
+.opening-members .check-row input{flex:none}
+.opening-members small{overflow-wrap:anywhere}
+.opening-order-error{font-size:.87rem;color:var(--red);padding-top:.25rem}
+.opening-row .field input[aria-invalid="true"]{border-color:var(--red)}
+@media(max-width:640px){
+ .opening-editor{padding:.65rem}
+ .opening-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.5rem}
+ .opening-target{display:flex;flex-wrap:wrap;gap:.2rem .55rem}
+ .opening-row .opening-target{grid-column:1/-1}
+ .opening-members .form-grid{grid-template-columns:minmax(0,1fr)}
+ .opening-members [data-opening-count]{display:block;margin:.25rem 0 0 1rem}
+}
 @media(max-width:640px){.instrument-assignments .check-row{min-height:36px}.unit-summary>div,.unit-request>div{min-width:0}.box-access.form-grid{grid-template-columns:minmax(0,1fr)}}
