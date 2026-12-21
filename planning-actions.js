@@ -15,7 +15,7 @@ export function previewPlanning(d,u,kind,a,now,ctx){
  return {rows,token:fingerprint(rows),checked_at:stamp(now)};
 }
 export function applyPlanning(d,u,action,a,now,ctx){
- const exec=(actor,action,args)=>{const out=ctx.command(d,actor,action,args,{now,calendarMode:ctx.calendarMode});Object.assign(d,out.data);return out.result;};
+ const exec=(actor,action,args,acceptingWaitlist)=>{const out=ctx.command(d,actor,action,args,{now,calendarMode:ctx.calendarMode,acceptingWaitlist});Object.assign(d,out.data);return out.result;};
  const canInstrument=id=>need(managesInstrument(d,u,id),'forbidden');
  const matching=(kind)=>{const p=previewPlanning(d,u,kind,a,now,ctx);need(a.preview_token===p.token,'preview_stale');return p;};
  const auditSystem=(action,b,detail)=>d.audit.unshift({id:uid(),action,entity_id:b.id,user_id:b.user_id,lab_id:b.lab_id,actor_id:u.id,created_at:stamp(now),detail});
@@ -30,8 +30,8 @@ export function applyPlanning(d,u,action,a,now,ctx){
  case 'join_waitlist':{
   need(!d.waitlist.some(w=>w.user_id===u.id&&w.instrument_id===a.instrument_id&&time(w.start)===time(a.start)&&time(w.end)===time(a.end)&&['waiting','offered','requested'].includes(w.status)),'duplicate_waitlist');ctx.validateSlot(d,u,a.start,a.end,now,undefined,false,a.instrument_id,{...a,skipAvailability:true,skipQuota:true,skipApproval:true});const w={id:uid(),instrument_id:a.instrument_id,user_id:u.id,lab_id:u.lab_id,start:a.start,end:a.end,purpose:clean(a.purpose),accessory_ids:a.accessory_ids||[],project_id:a.project_id||null,status:'waiting',created_at:stamp(now),sequence:d.waitlist.length+1};d.waitlist.push(w);return w;
  }
- case 'cancel_waitlist':{const w=find(d.waitlist,a.id),live=currentWaitlistEntry(w,find(d.users,w.user_id));need(w.user_id===u.id||managesLab(u,live.lab_id),'forbidden');need(['waiting','offered'].includes(w.status),'stale_request');Object.assign(w,live);w.status='cancelled';w.cancelled_at=stamp(now);return w;}
- case 'accept_waitlist':{const w=find(d.waitlist,a.id);need(w.user_id===u.id&&w.status==='offered'&&time(w.expires_at)>now,'waitlist_expired');const b=exec(u.id,'create_booking',{...w,booking_epoch:a.booking_epoch,acknowledge_conflicts:!!a.acknowledge_conflicts});const saved=find(d.waitlist,w.id);Object.assign(saved,currentWaitlistEntry(saved,u));saved.status=b.status==='pending'?'requested':'fulfilled';saved.booking_id=b.id;return b;}
+ case 'cancel_waitlist':{const w=find(d.waitlist,a.id),live=currentWaitlistEntry(w,find(d.users,w.user_id));need(w.user_id===u.id||managesLab(u,live.lab_id),'forbidden');need(['waiting','offered'].includes(w.status),'stale_request');Object.assign(w,live);w.status='cancelled';w.cancelled_at=stamp(now);refreshWaitlist(d,now,ctx.validateSlot,[w]);return w;}
+ case 'accept_waitlist':{const w=find(d.waitlist,a.id);need(w.user_id===u.id&&w.status==='offered'&&time(w.expires_at)>now,'waitlist_expired');const b=exec(u.id,'create_booking',{...w,booking_epoch:a.booking_epoch,acknowledge_conflicts:!!a.acknowledge_conflicts},w.id);const saved=find(d.waitlist,w.id);Object.assign(saved,currentWaitlistEntry(saved,u));saved.status=b.status==='pending'?'requested':'fulfilled';saved.booking_id=b.id;return b;}
  case 'save_booking_policy':{canInstrument(a.instrument_id);matching('policy');const old=d.booking_policies[a.instrument_id];need((old?.revision||0)===(a.revision||0),'stale_request');const p={...defaults,...a.policy};for(const k of ['before_minutes','after_minutes','approval_lead_minutes','approval_timeout_minutes','auto_release_minutes','offer_minutes'])need(Number.isInteger(p[k])&&p[k]>=0&&p[k]<=10080,'invalid_rules');need(p.offer_minutes>=1&&['warn','block'].includes(p.person_conflict),'invalid_rules');need(Array.isArray(p.required_accessory_ids)&&p.required_accessory_ids.every(id=>d.accessories.some(x=>x.id===id&&x.instrument_ids.includes(a.instrument_id))),'accessory_unavailable');d.booking_policies[a.instrument_id]={...p,requires_presence:!!p.requires_presence,revision:(old?.revision||0)+1,updated_at:stamp(now),updated_by:u.id};return {id:a.instrument_id,...d.booking_policies[a.instrument_id]};}
  case 'save_accessory':{need(u.role==='system_admin','forbidden');need(clean(a.name,100)&&Array.isArray(a.instrument_ids)&&a.instrument_ids.length&&a.instrument_ids.every(id=>d.instruments.some(i=>i.id===id))&&['available','maintenance','inactive'].includes(a.status));const old=a.id?find(d.accessories,a.id):null;if(old)need(old.revision===a.revision,'stale_request');const x={id:old?.id||uid(),name:clean(a.name,100),instrument_ids:[...new Set(a.instrument_ids)],status:a.status,revision:(old?.revision||0)+1};if(old)Object.assign(old,x);else d.accessories.push(x);return x;}
  case 'save_date_exception':{canInstrument(a.instrument_id);need(validDay(a.date)&&a.date>=day(now)&&['open','closed'].includes(a.kind)&&['all','advanced'].includes(a.access),'invalid_rules');need(Number.isInteger(a.start_hour)&&Number.isInteger(a.end_hour)&&a.start_hour>=0&&a.end_hour<=24&&a.end_hour>a.start_hour,'invalid_rules');need(clean(a.reason),'reason_required');matching('date_exception');const old=d.date_exceptions.find(x=>x.instrument_id===a.instrument_id&&x.date===a.date&&x.status==='active');const x={id:old?.id||uid(),instrument_id:a.instrument_id,date:a.date,kind:a.kind,start_hour:a.start_hour,end_hour:a.end_hour,access:a.access,reason:clean(a.reason),revision:(old?.revision||0)+1,status:'active',updated_by:u.id,updated_at:stamp(now)};if(old)Object.assign(old,x);else d.date_exceptions.push(x);for(const b of impact(d,a.instrument_id,a.date+'T00:00:00+08:00',stamp(time(a.date+'T00:00:00+08:00')+DAY)))notice(d,find(d.bookings,b.id).user_id,'date_exception',x.id+'|'+x.updated_at,'開放日期規則已變更，請查看預約。 / Date availability changed; review your booking.',now,{booking_id:b.id});return x;}
@@ -46,7 +46,7 @@ export function applyPlanning(d,u,action,a,now,ctx){
  case 'save_approval_delegate':{const target=find(d.users,a.user_id);need(managesLab(u,target.lab_id)&&target.id!==u.id&&enabled(target,now),'forbidden');need(time(a.expires_at)>now&&time(a.expires_at)<=now+90*DAY&&clean(a.reason),'invalid_input');const x={id:uid(),user_id:target.id,lab_id:target.lab_id,expires_at:a.expires_at,status:'active',reason:clean(a.reason),created_by:u.id,created_at:stamp(now)};d.approval_delegations.push(x);return x;}
  case 'revoke_approval_delegate':{const x=find(d.approval_delegations,a.id);need(managesLab(u,x.lab_id),'forbidden');x.status='revoked';x.revoked_at=stamp(now);return x;}
  case 'plan_maintenance':{canInstrument(a.instrument_id);need(clean(a.reason),'reason_required');const p=matching('maintenance');const x={id:uid(),instrument_id:a.instrument_id,start:a.start,end:a.end,reason:clean(a.reason),status:'active',created_by:u.id,created_at:stamp(now),impacted:p.rows.map(r=>({booking_id:r.id,start:r.start,end:r.end,status:'unresolved'}))};d.maintenance_windows.push(x);for(const row of x.impacted){const b=find(d.bookings,row.booking_id);b.maintenance_id=x.id;notice(d,b.user_id,'maintenance',x.id+'|'+b.id,'預約受維修影響，請查看處理進度。 / Maintenance affects this booking.',now,{booking_id:b.id});}return x;}
- case 'maintenance_resolve':{const w=find(d.maintenance_windows,a.maintenance_id);canInstrument(w.instrument_id);const row=find(w.impacted.map(x=>({...x,id:x.booking_id})),a.id),b=find(d.bookings,a.id);need(row.status==='unresolved'&&future(b),'stale_request');need(clean(a.reason),'reason_required');const before={start:b.start,end:b.end,status:b.status};if(a.kind==='cancel'){b.status='cancelled';b.cancelled_by=u.id;b.cancelled_at=stamp(now);}else {need(a.kind==='reschedule');ctx.validateSlot(d,find(d.users,b.user_id),a.start,a.end,now,b.id,false,b.instrument_id);Object.assign(b,{start:a.start,end:a.end});reserveRequiredAccessories(d,b);if(b.status==='pending')b.approval_deadline=bookingExtras(d,find(d.users,b.user_id),{...b},now).approval_deadline;}for(const e of d.extensions.filter(x=>x.booking_id===b.id&&x.status==='pending'))e.status='cancelled';const saved=w.impacted.find(x=>x.booking_id===b.id);Object.assign(saved,{status:a.kind,reason:clean(a.reason),before,after:{start:b.start,end:b.end,status:b.status},resolved_by:u.id,resolved_at:stamp(now)});if(before.status==='booked')ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));notice(d,b.user_id,'maintenance_resolved',w.id+'|'+b.id+'|resolved','維修影響的預約已處理。 / Your affected booking has been updated.',now,{booking_id:b.id});return {...saved,id:b.id,user_id:b.user_id,lab_id:b.lab_id};}
+ case 'maintenance_resolve':{const w=find(d.maintenance_windows,a.maintenance_id);canInstrument(w.instrument_id);const row=find(w.impacted.map(x=>({...x,id:x.booking_id})),a.id),b=find(d.bookings,a.id);need(row.status==='unresolved'&&future(b),'stale_request');need(clean(a.reason),'reason_required');const before={start:b.start,end:b.end,status:b.status};if(a.kind==='cancel'){b.status='cancelled';b.cancelled_by=u.id;b.cancelled_at=stamp(now);}else {need(a.kind==='reschedule');reviewExpiredHolds(d,now,ctx.validateSlot,{instrument_id:b.instrument_id,start:a.start,end:a.end});ctx.validateSlot(d,find(d.users,b.user_id),a.start,a.end,now,b.id,false,b.instrument_id);Object.assign(b,{start:a.start,end:a.end});reserveRequiredAccessories(d,b);if(b.status==='pending')b.approval_deadline=bookingExtras(d,find(d.users,b.user_id),{...b},now).approval_deadline;}for(const e of d.extensions.filter(x=>x.booking_id===b.id&&x.status==='pending'))e.status='cancelled';const saved=w.impacted.find(x=>x.booking_id===b.id);Object.assign(saved,{status:a.kind,reason:clean(a.reason),before,after:{start:b.start,end:b.end,status:b.status},resolved_by:u.id,resolved_at:stamp(now)});if(before.status==='booked')ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));notice(d,b.user_id,'maintenance_resolved',w.id+'|'+b.id+'|resolved','維修影響的預約已處理。 / Your affected booking has been updated.',now,{booking_id:b.id});return {...saved,id:b.id,user_id:b.user_id,lab_id:b.lab_id};}
  case 'close_maintenance':{const w=find(d.maintenance_windows,a.id);canInstrument(w.instrument_id);need(!w.impacted.some(x=>x.status==='unresolved'&&future(d.bookings.find(b=>b.id===x.booking_id))),'maintenance_unresolved');need(clean(a.reason),'reason_required');w.status='closed';w.closed_at=stamp(now);w.close_reason=clean(a.reason);return w;}
  case 'confirm_unoccupied':{const b=find(d.bookings,a.id);need(managesInstrument(d,u,b.instrument_id)||managesLab(u,b.lab_id),'forbidden');need(b.status==='booked'&&now>=time(b.start)&&clean(a.reason),'invalid_input');b.unoccupied_confirmed_at=stamp(now);b.unoccupied_confirmed_by=u.id;b.unoccupied_reason=clean(a.reason);return b;}
  case 'confirm_instrument_release':{const b=find(d.bookings,a.id);canInstrument(b.instrument_id);need(b.status==='checked_in'&&now>time(b.end)&&clean(a.reason),'invalid_input');const i=find(d.instruments,b.instrument_id),status=find(i.checkout_statuses,a.instrument_status),mode=find(i.modes,a.usage_mode);b.release_before=structuredClone(b);Object.assign(b,{status:'completed',checked_out_at:stamp(now),checked_out_by:u.id,checkout_confirmed_by_manager:true,notes:clean(a.reason),instrument_status:{...status},usage_mode:{...mode}});if(status.blocks_booking)i.status='maintenance';return b;}
@@ -61,6 +61,90 @@ export function applyPlanning(d,u,action,a,now,ctx){
  case 'create_archive':{const lab=a.lab_id||u.lab_id;need(managesLab(u,lab),'forbidden');need(Number.isInteger(a.year)&&a.year>=2000&&a.year<=Number(day(now).slice(0,4)),'invalid_input');const from=`${a.year}-01-01T00:00:00+08:00`,to=`${a.year+1}-01-01T00:00:00+08:00`,within=x=>{const t=time(x.start||x.taken_at||x.created_at||x.approved_at);return t>=time(from)&&t<time(to);};const bookings=d.bookings.filter(b=>b.lab_id===lab&&within(b)),ids=new Set(bookings.map(b=>b.id)),probes=d.probes.filter(p=>p.lab_id===lab),tables=d.probe_tables.filter(t=>t.lab_id===lab||probes.some(p=>p.table_id===t.id));const payload={bookings,users:d.users.filter(u=>u.lab_id===lab).map(({id,name,role,lab_id})=>({id,name,role,lab_id})),instruments:d.instruments.map(({id,name})=>({id,name})),probes,probe_tables:tables.map(t=>({...t,default_grants:t.default_grants.filter(id=>d.users.some(u=>u.id===id&&u.lab_id===lab))})),assets:d.assets.filter(a=>tables.some(t=>t.id===a.table_id))};for(const key of ['usages','purchases','extensions','attendance_requests','audit','stock_movements','cost_disputes','cost_adjustments','quota_movements'])payload[key]=(d[key]||[]).filter(x=>(x.lab_id===lab||!x.lab_id&&d.users.some(u=>u.id===x.user_id&&u.lab_id===lab))&&(ids.has(x.booking_id)||within(x)));payload.handovers=d.handovers.filter(h=>h.lab_id===lab&&h.status==='completed'&&within(h));for(const rows of Object.values(payload))for(const row of rows){if(row.booking_id&&!ids.has(row.booking_id)){const related=d.bookings.find(b=>b.id===row.booking_id&&b.lab_id===lab);if(related){bookings.push(related);ids.add(related.id);}}}includeHistoricalProbes(d,payload,lab,time(to));const people=new Set();const collect=value=>{if(!value||typeof value!=='object')return;for(const [key,v]of Object.entries(value)){if(['user_id','actor_id','operator_id','recorded_by','checked_in_by','checked_out_by','approved_by','responsible_id','requested_by','reviewed_by','created_by','from_id','to_id'].includes(key)&&typeof v==='string')people.add(v);else if(v&&typeof v==='object')collect(v);}};collect(payload);payload.users=d.users.filter(u=>u.lab_id===lab||people.has(u.id)).map(({id,name,role,lab_id})=>({id,name,role,lab_id}));const x={id:uid(),lab_id:lab,year:a.year,revision:d.archives.filter(x=>x.lab_id===lab&&x.year===a.year).length+1,created_by:u.id,created_at:stamp(now),counts:Object.fromEntries(Object.entries(payload).map(([k,v])=>[k,v.length])),payload:structuredClone(payload)};d.archives.push(x);return {id:x.id,lab_id:lab,year:x.year,revision:x.revision,counts:x.counts};}
  default:return undefined;
  }
+}
+
+// Entry ids are single use. Renewing a certification cannot revive an offer
+// that had already lapsed before the next scheduler pass.
+function eligibleForQueue(d,w,now){
+ const u=d.users.find(x=>x.id===w.user_id);
+ if(!enabled(u,now)||u.blacklisted_at||(!managesLab(u,u.lab_id)&&!u.can_book))return false;
+ const cert=d.certifications.find(c=>c.user_id===w.user_id&&c.instrument_id===w.instrument_id);
+ return certificationValid(cert,now)&&certificationValid(cert,w.start,time(w.end)-1);
+}
+const replyLimit=(d,w,u)=>time(w.start)-(managesLab(u,u.lab_id)?0:policyFor(d,w.instrument_id).approval_lead_minutes*60000);
+const taipeiTime=ts=>stamp(time(ts)+8*HOUR).slice(0,16).replace('T',' ');
+function offerNotice(d,w,now){
+ const name=find(d.instruments,w.instrument_id).name.replace(/\s+\/\s+/g,'／');
+ const slot=name+' · '+taipeiTime(w.start)+' – '+taipeiTime(w.end);
+ const limit=taipeiTime(w.expires_at);
+ notice(d,w.user_id,'waitlist_offer',w.id,
+  '候補邀請 · '+slot+'，請於 '+limit+' 前回覆（台北時間）。 / Waitlist offer · '+slot+'. Reply before '+limit+' (Taipei time).',
+  now,{waitlist_id:w.id,instrument_id:w.instrument_id});
+}
+function ineligible(d,w,now,reason){
+ w.status='ineligible';w.reason=reason;
+ notice(d,w.user_id,'waitlist_ineligible',w.id,'候補資格已變更，請重新確認。 / Your waitlist eligibility changed.',now);
+}
+function advanceWaitlist(d,now,validateSlot,rows,before){
+ for(const w of rows){
+  if(w.status==='requested'){
+   const b=d.bookings.find(b=>b.id===w.booking_id);
+   if(b&&['booked','checked_in','completed'].includes(b.status))w.status='fulfilled';
+   else if(!b||b.status!=='pending'||time(b.approval_deadline||b.start)<=now)w.status='closed';
+   continue;
+  }
+  if(w.status==='offered'&&(time(w.expires_at)<=now||time(w.start)<=now)){
+   w.status='expired';
+   notice(d,w.user_id,'waitlist_expired',w.id,'候補確認期限已過。 / Your waitlist offer expired.',now);
+   continue;
+  }
+  if(!['waiting','offered'].includes(w.status))continue;
+  if(!eligibleForQueue(d,w,now)||before&&w.status==='offered'&&!eligibleForQueue(before,w,now)){
+   ineligible(d,w,now,'certification_expired');continue;
+  }
+  if(w.status==='offered'){
+   // A change of priority alone is rechecked at acceptance and preserves
+   // the existing invitation window. Loss of actual eligibility is final.
+   const u=find(d.users,w.user_id);
+   try{validateSlot(d,u,w.start,w.end,now,undefined,false,w.instrument_id,{...w,skipAvailability:true,skipQuota:true});}
+   catch(e){if(['instrument_access','certification_expired','inactive','project_unavailable','weekend_restricted','evening_restricted','approval_deadline','maintenance_window'].includes(e.message))ineligible(d,w,now,e.message);}
+  }
+ }
+ for(const w of rows.filter(x=>x.status==='waiting').sort((a,b)=>a.sequence-b.sequence)){
+  const u=find(d.users,w.user_id);
+  if(time(w.start)<=now){w.status='ineligible';continue;}
+  // Another active request by this applicant cannot consume a second hold.
+  if(d.bookings.some(b=>b.status==='pending'&&b.user_id===w.user_id&&b.instrument_id===w.instrument_id&&overlaps(w.start,w.end,b.start,b.end)))continue;
+  try{validateSlot(d,u,w.start,w.end,now,undefined,false,w.instrument_id,w);}
+  catch(e){
+   if(['instrument_access','certification_expired','inactive','project_unavailable','approval_deadline'].includes(e.message))ineligible(d,w,now,e.message);
+   continue;
+  }
+  w.status='offered';w.offered_at=stamp(now);
+  w.expires_at=stamp(Math.min(replyLimit(d,w,u),now+policyFor(d,w.instrument_id).offer_minutes*60000));
+  offerNotice(d,w,now);
+ }
+}
+
+// Restrict immediate reconciliation to the released interval(s). A command
+// affecting one resource must not advance another instrument's unrelated queue.
+export function refreshWaitlist(d,now,validateSlot,affected,before){
+ if(!affected.length)return;
+ const rows=d.waitlist.filter(w=>['waiting','offered','requested'].includes(w.status)&&
+  affected.some(x=>x.instrument_id===w.instrument_id&&overlaps(x.start,x.end,w.start,w.end)));
+ advanceWaitlist(d,now,validateSlot,rows,before);
+}
+export function reviewWaitlistEligibility(before,d,now,validateSlot,userIds,instrumentId){
+ const affected=d.waitlist.filter(w=>['waiting','offered'].includes(w.status)&&userIds.has(w.user_id)&&
+  (!instrumentId||instrumentId===w.instrument_id)&&(!eligibleForQueue(before,w,now)||!eligibleForQueue(d,w,now)||
+   w.status==='offered'&&instrumentId));
+ refreshWaitlist(d,now,validateSlot,affected,before);
+}
+export function reviewExpiredHolds(d,now,validateSlot,slot){
+ const due=d.waitlist.filter(w=>w.instrument_id===slot.instrument_id&&overlaps(w.start,w.end,slot.start,slot.end)&&(
+  w.status==='offered'&&time(w.expires_at)<=now||
+  w.status==='requested'&&d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)<=now)));
+ refreshWaitlist(d,now,validateSlot,due);
 }
 
 export function reconcilePlanning(d,now,ctx){
@@ -78,7 +162,6 @@ export function reconcilePlanning(d,now,ctx){
   if(b.status==='checked_in'&&now>=time(b.end)){const next=d.bookings.filter(x=>x.id!==b.id&&x.instrument_id===b.instrument_id&&x.status==='booked'&&time(x.start)<=now+30*60000&&time(x.end)>now);for(const x of next){notice(d,x.operator_id||x.user_id,'previous_running',b.id+'|'+x.id,'前一場尚未簽退，請等待管理者確認儀器可用。 / The prior session is still running.',now,{booking_id:x.id});notifyManagers(d,x.lab_id,'previous_running',b.id+'|'+x.id,'前一場未簽退，影響後續預約。 / An overdue session affects the next booking.',now);}}
  }
  for(const c of d.certifications.filter(c=>c.valid_until&&time(c.valid_until+'T23:59:59+08:00')-now<=7*DAY)){const u=d.users.find(u=>u.id===c.user_id);if(enabled(u,now))notice(d,u.id,'certification_expiry',c.id+'|'+c.revision,'儀器資格將到期或已到期，請安排續證。 / Instrument certification needs renewal.',now,{instrument_id:c.instrument_id});}
- for(const w of d.waitlist){if(w.status==='offered'&&(time(w.expires_at)<=now||time(w.start)<=now)){w.status='expired';notice(d,w.user_id,'waitlist_expired',w.id,'候補確認期限已過。 / Your waitlist offer expired.',now);}if(w.status==='requested'){const b=d.bookings.find(b=>b.id===w.booking_id);if(b?.status==='booked'||b?.status==='checked_in')w.status='fulfilled';else if(!b||!['pending'].includes(b.status))w.status='closed';}}
- for(const w of d.waitlist.filter(w=>w.status==='waiting').sort((a,b)=>a.sequence-b.sequence)){const u=d.users.find(u=>u.id===w.user_id);if(!enabled(u,now)||time(w.start)<=now){w.status='ineligible';continue;}try{ctx.validateSlot(d,u,w.start,w.end,now,undefined,false,w.instrument_id,w);}catch(e){if(['instrument_access','certification_expired','inactive','project_unavailable'].includes(e.message)){w.status='ineligible';w.reason=e.message;notice(d,w.user_id,'waitlist_ineligible',w.id,'候補資格已變更，請重新確認。 / Your waitlist eligibility changed.',now);}continue;}w.status='offered';w.offered_at=stampNow;w.expires_at=stamp(Math.min(time(w.start),now+policyFor(d,w.instrument_id).offer_minutes*60000));notice(d,w.user_id,'waitlist_offer',w.id,'候補時段可申請，請於期限內確認。 / A waitlist slot is available; confirm before expiry.',now,{waitlist_id:w.id});}
+ advanceWaitlist(d,now,ctx.validateSlot,d.waitlist);
  afterPlanningMutation(before,d,'planning_tick',null,now);return d;
 }

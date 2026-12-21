@@ -64,7 +64,14 @@ export function validatePlanningSlot(d,u,start,end,now,exclude,id,opts={}){
  if(!opts.skipAvailability){
   const [s,e]=bufferWindow(d,{...a,instrument_id:id,start,end});
   need(!d.bookings.some(b=>b.id!==exclude&&b.instrument_id===id&&committed(b)&&overlaps(s,e,...bufferWindow(d,b))),'buffer_conflict');
-  need(![...d.waitlist,...(d.waitlist_holds||[])].some(w=>w.user_id!==u.id&&w.instrument_id===id&&((w.status==='offered'&&time(w.expires_at)>now)||(w.status==='requested'&&(time(w.hold_until)>now||d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)>now))))&&overlaps(start,end,w.start,w.end)),'waitlist_hold');
+  need(![...d.waitlist,...(d.waitlist_holds||[])].some(w=>{
+   if(w.instrument_id!==id||!overlaps(start,end,w.start,w.end))return false;
+   // Only the internal accept_waitlist path passes the matching id. A direct
+   // booking, even by the invitee, must not create a second active claim.
+   if(w.status==='offered')return time(w.expires_at)>now&&!(opts.acceptingWaitlist&&w.id===opts.acceptingWaitlist&&w.user_id===u.id);
+   return w.status==='requested'&&w.user_id!==u.id&&(time(w.hold_until)>now||
+    d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)>now));
+  }),'waitlist_hold');
   const ids=[...new Set([...(p.required_accessory_ids||[]),...(a.accessory_ids||[])])];need(ids.length<=30,'invalid_input');
   for(const aid of ids){const item=find(d.accessories,aid);need(item.status==='available'&&item.instrument_ids.includes(id),'accessory_unavailable');need(!d.bookings.some(b=>b.id!==exclude&&committed(b)&&b.accessory_ids?.includes(aid)&&overlaps(s,e,...bufferWindow(d,b))),'accessory_conflict');}
   const conflicts=personalConflicts(d,u,start,end,id,exclude,a.operator_id);if(conflicts.length&&p.person_conflict==='block'&&!exception(d,u,id,start,end,'personal_conflict'))need(false,'personal_conflict');

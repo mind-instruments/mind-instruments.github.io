@@ -95,3 +95,17 @@
  .opening-members [data-opening-count]{display:block;margin:.25rem 0 0 1rem}
 }
 @media(max-width:640px){.instrument-assignments .check-row{min-height:36px}.unit-summary>div,.unit-request>div{min-width:0}.box-access.form-grid{grid-template-columns:minmax(0,1fr)}}
+
+.calendar-queue{border:1px solid var(--line);border-radius:12px;margin:.75rem 0;background:#fbfcf8;overflow:hidden}
+.calendar-queue summary{padding:.8rem 1rem;font-size:.93rem;color:#245342;font-weight:650;cursor:pointer}
+.calendar-queue .reservation{margin:0;border-radius:0;border:0;border-top:1px solid var(--line);display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:.8rem 1rem}
+.calendar-queue .reservation-top,.calendar-queue .card-actions,.calendar-queue p{margin:0}
+.calendar-queue .reservation-top{gap:.7rem}
+.calendar-queue .card-actions{margin-left:auto}
+.calendar-queue p{overflow-wrap:anywhere;font-size:.88rem}
+.cal-slot.offer-mine,.cal-slot.queue-held{cursor:pointer;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.cal-slot.offer-mine{background:#e0f2e8;color:#204d39;border-left:3px solid #307252}
+.cal-slot.queue-held{background:#f9f2e1;color:#714815;border-left:3px solid #cba455}
+.cal-slot.offer-mine:hover,.cal-slot.queue-held:hover{box-shadow:inset 0 0 0 2px currentColor}
+.cal-slot.offer-mine small,.cal-slot.queue-held small{font-size:10px;line-height:1.18;white-space:normal}
+@media(max-width:640px){.calendar-queue .card-actions{width:100%;margin-left:0}.calendar-queue .btn{min-height:40px}.cal-slot.offer-mine,.cal-slot.queue-held{padding:4px}}
