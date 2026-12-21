@@ -37,6 +37,15 @@ export function qualifiedOperator(d,u,id,start,end,now=Date.now()){
 }
 export function eligibleOperators(d,b,now=Date.now()){return d.users.filter(u=>qualifiedOperator(d,u,b.instrument_id,b.start,b.end,now));}
 export function canApprove(d,u,b,now=Date.now()){if(b.user_id===u.id&&!['system_admin','lab_manager'].includes(u.role))return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));}
+// Prefer a named, still-authorized reviewer. Otherwise notify only the lab's
+// active reviewers and unexpired delegates, falling back to system admins.
+export function bookingReviewers(d,b,now){
+ const eligible=d.users.filter(u=>u.id!==b.user_id&&enabled(u,now)&&!u.blacklisted_at&&canApprove(d,u,b,now));
+ const assigned=eligible.find(u=>u.id===b.responsible_id);
+ if(assigned)return [assigned];
+ const local=eligible.filter(u=>u.role!=='system_admin'&&u.lab_id===b.lab_id);
+ return local.length?local:eligible.filter(u=>u.role==='system_admin');
+}
 export function notice(d,userId,kind,key,message,now,extra={}){if(d.notices.some(x=>x.key===key&&x.user_id===userId&&x.kind===kind))return;const u=d.users.find(x=>x.id===userId);if(!u)return;d.notices.push({id:uid(),user_id:userId,lab_id:u.lab_id,kind,key,message,created_at:new Date(now).toISOString(),...extra});}
 export function notifyManagers(d,lab,kind,key,message,now){for(const u of d.users.filter(u=>enabled(u,now)&&managesLab(u,lab)))notice(d,u.id,kind,key,message,now);}
 export function bufferWindow(d,b){const p=policyFor(d,b.instrument_id);return [new Date(time(b.start)-(b.before_minutes??p.before_minutes)*60000).toISOString(),new Date(time(b.end)+(b.after_minutes??p.after_minutes)*60000).toISOString()];}

@@ -152,7 +152,7 @@ function pendingText(p){
 }
 function pendingPanel(){const p=api.pending();if(!p)return '';return '<section class="panel"><div class="panel-body"><strong>'+t('上次操作結果尚未確認','An earlier operation needs confirmation')+'</strong><p>'+esc(pendingText(p))+' · '+t('請確認結果後再繼續。已成功的操作不會重複建立。','Resolve it before continuing. Completed operations will not be repeated.')+'</p><div class="card-actions">'+button(t('檢查／重試上次操作','Check / retry'),'recover-pending')+button(t('撤回未確認操作','Withdraw unconfirmed operation'),'abandon-pending')+'</div></div></section>';}
 api.onPendingChange=()=>{const box=$('#pending-operation');if(box)box.innerHTML=pendingPanel();};
-async function refresh(){try{const next=await api.snapshot(state.page==='account');if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);
+async function refresh(periodic=false){try{const next=await api.snapshot(state.page==='account',periodic===true);if(JSON.stringify(next)===JSON.stringify(d)&&state.renderMinute===Math.floor(Date.now()/60000))return;const scroll=[...document.querySelectorAll('.calendar-wrap,.table-scroll')].map(el=>[el.scrollLeft,el.scrollTop]);
  const moved=d&&(d.me.lab_id!==next.me.lab_id||(d.me.unit_revision??0)!==(next.me.unit_revision??0));
  if(moved){
   clearPhotos();historyUI.reset();resetDirectory();state.analyticsSequence++;state.analyticsResult=null;state.analysis.lab='';
@@ -680,16 +680,17 @@ async function checkChanges(force=false){
  if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))return;
  const before=api.saved?.sync;
  const context=api.sessionContext;
- if(!force&&before&&api.canReuseSnapshot()&&lastShared?.context===context&&lastShared.version===before.version&&performance.now()-lastShared.at<9000&&state.page!=='account'){
+ if(!api.external&&!force&&before&&api.canReuseSnapshot()&&lastShared?.context===context&&lastShared.version===before.version&&performance.now()-lastShared.at<9000&&state.page!=='account'){
   if(state.renderMinute!==Math.floor(Date.now()/60000))render();
   return;
  }
  checking=true;
  try{
-  await refresh();
-  if(api.saved&&api.sessionContext===context)api.channel?.postMessage({type:'checked',context,version:api.saved.sync.version});
+  await refresh(!force);
+  if(!api.external&&api.saved&&api.sessionContext===context)api.channel?.postMessage({type:'checked',context,version:api.saved.sync.version});
  }catch(e){toast(err(e));}finally{checking=false;}
 }
+api.onSharedChange=()=>{if(!checking&&!busy)void checkChanges();};
 setInterval(()=>checkChanges(),10000);
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState!=='visible')return;

@@ -1,5 +1,5 @@
 import {includeHistoricalProbes} from './archive-history.js';
-import {HOUR,DAY,need,clean,uid,time,day,validDay,enabled,mayCertify,currentWaitlistEntry,managesLab,managesInstrument,find,overlaps,committed,defaults,policyFor,bufferWindow,certificationValid,qualifiedOperator,notice,notifyManagers,bookingExtras,personalConflicts,costRows,afterPlanningMutation,operatorRequestCurrent,closeObsoleteOperatorRequests,reserveRequiredAccessories} from './planning-core.js';
+import {HOUR,DAY,need,clean,uid,time,day,validDay,enabled,mayCertify,currentWaitlistEntry,managesLab,managesInstrument,find,overlaps,committed,defaults,policyFor,bufferWindow,certificationValid,qualifiedOperator,notice,bookingReviewers,notifyManagers,bookingExtras,personalConflicts,costRows,afterPlanningMutation,operatorRequestCurrent,closeObsoleteOperatorRequests,reserveRequiredAccessories} from './planning-core.js';
 import {parseImport} from './planning-import.js';
 const stamp=now=>new Date(now).toISOString();
 const future=b=>['pending','booked'].includes(b.status);
@@ -68,7 +68,11 @@ export function reconcilePlanning(d,now,ctx){
  const log=(action,b)=>d.audit.unshift({id:uid(),action,entity_id:b.id,actor_id:'system',user_id:b.user_id,lab_id:b.lab_id,created_at:stampNow,detail:{}});
  for(const b of d.bookings){
   if(b.status==='pending'&&time(b.approval_deadline||b.start)<=now){b.status='expired';b.expired_at=stampNow;b.calendar_status='not_required';notice(d,b.user_id,'approval_expired',b.id,'預約未在期限內核准，已到期。 / Booking approval expired.',now,{booking_id:b.id});log('approval_expired',b);}
-  else if(b.status==='pending'&&time(b.approval_deadline||b.start)-now<=30*60000){notifyManagers(d,b.lab_id,'approval_due',b.id,'預約即將超過審核期限。 / Booking approval is due soon.',now);for(const delegate of d.approval_delegations.filter(x=>x.lab_id===b.lab_id&&x.status==='active'&&time(x.expires_at)>now))notice(d,delegate.user_id,'approval_due',b.id,'有即將到期的代理審核。 / Delegated approval is due soon.',now);}
+  else if(b.status==='pending'&&time(b.approval_deadline||b.start)-now<=30*60000){
+   if(b.approval_batch){
+    for(const reviewer of bookingReviewers(d,b,now))notice(d,reviewer.id,'approval_due',b.id,'預約即將超過審核期限。 / Booking approval is due soon.',now);
+   }else{notifyManagers(d,b.lab_id,'approval_due',b.id,'預約即將超過審核期限。 / Booking approval is due soon.',now);for(const delegate of d.approval_delegations.filter(x=>x.lab_id===b.lab_id&&x.status==='active'&&time(x.expires_at)>now))notice(d,delegate.user_id,'approval_due',b.id,'有即將到期的代理審核。 / Delegated approval is due soon.',now);}
+  }
   const p=policyFor(d,b.instrument_id);
   if(b.status==='booked'&&p.auto_release_minutes>0&&now>=time(b.start)+Math.max(p.auto_release_minutes,d.notification_rules.checkin_close)*60000&&b.unoccupied_confirmed_at&&time(b.unoccupied_confirmed_at)>=time(b.start)&&!d.bookings.some(x=>x.id!==b.id&&x.instrument_id===b.instrument_id&&x.status==='checked_in')){b.status='released';b.released_at=stampNow;b.release_reason='verified_unoccupied';ctx.queueCalendar(d,b,ctx.calendarMode,stampNow);for(const e of d.extensions.filter(x=>x.booking_id===b.id&&x.status==='pending'))e.status='cancelled';notice(d,b.user_id,'booking_released',b.id,'經確認未使用，預約時段已釋放；未自動記點或收費。 / Verified unused booking released without automatic penalty.',now,{booking_id:b.id});log('booking_released',b);}
   if(b.status==='checked_in'&&now>=time(b.end)){const next=d.bookings.filter(x=>x.id!==b.id&&x.instrument_id===b.instrument_id&&x.status==='booked'&&time(x.start)<=now+30*60000&&time(x.end)>now);for(const x of next){notice(d,x.operator_id||x.user_id,'previous_running',b.id+'|'+x.id,'前一場尚未簽退，請等待管理者確認儀器可用。 / The prior session is still running.',now,{booking_id:x.id});notifyManagers(d,x.lab_id,'previous_running',b.id+'|'+x.id,'前一場未簽退，影響後續預約。 / An overdue session affects the next booking.',now);}}

@@ -217,6 +217,9 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       need(Array.isArray(a.slots) && a.slots.length > 0 && a.slots.length <= 36, 'invalid_selection');
       let next = d; const created = [];
       for (const slot of a.slots) { const result = command(next, actorId, 'create_booking', { ...a, ...slot, slots:undefined, instrument_id:a.instrument_id }, { now, calendarMode }); next = result.data; created.push(result.result); }
+      // Mark the whole operation only after all selected slots succeeded.
+      const ids=new Set(created.filter(b=>b.status==='pending').map(b=>b.id));
+      if(ids.size)for(const b of [...next.bookings,...created])if(ids.has(b.id))b.approval_batch=created[0].id;
       return { data: next, result: created };
     }
     case 'create_booking': {
@@ -228,6 +231,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       const method=bookingMethod(d,u.id,instrument_id);need(a.booking_method==null||a.booking_method===method,'booking_method_denied');
       const b = { ...bookingExtras(d,u,{...a,instrument_id},now),...bookingAccount(d,u,a.lab_account_id),id: uid(), instrument_id,booking_method:method,qualification_at_booking:qualification(d,u.id,instrument_id),instrument_name:instrumentFor(d,instrument_id).name, user_id: u.id, lab_id: u.lab_id, start: a.start, end: a.end, purpose: text(a.purpose), created_at: stamp, status: confirmed ? 'booked' : 'pending', calendar_status: confirmed ? 'pending' : 'awaiting_approval', pricing:priced(d,u,rulesFor(d,u,instrument_id).hourly_rate),hourly_rate: priced(d,u,rulesFor(d,u,instrument_id).hourly_rate).amount };
       if (confirmed) { b.approved_by = u.id; b.responsible_id = u.id; queueCalendar(d, b, calendarMode, stamp); }
+      if(!confirmed)b.approval_batch=b.id;
       d.bookings.push(b); entity = b; break;
     }
     case 'approve_booking': { entity = booking(); subject = find(d.users, entity.user_id); approveBooking(entity); break; }
