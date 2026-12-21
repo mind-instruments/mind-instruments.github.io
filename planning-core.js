@@ -64,9 +64,12 @@ export function canApprove(d,u,b,now=Date.now()){
 }
 // A selected reviewer needs booking details, never the applicant's billing data.
 export function reviewRow(d,u,b){
- if(managesLab(u,b.lab_id)||!bookingInstrument(d,b)?.review_required)return b;
+ if(managesLab(u,b.lab_id)||u.id===b.user_id)return b;
  const {id,user_id,lab_id,instrument_id,instrument_name,start,end,purpose,booking_method,status,approval_deadline,operator_id,pld_week,pld_slot,checkin_minutes,checkout_minutes}=b;
- return {id,user_id,lab_id,instrument_id,instrument_name,start,end,purpose,booking_method,status,approval_deadline,operator_id,pld_week,pld_slot,checkin_minutes,checkout_minutes};
+ return {id,user_id,lab_id,instrument_id,instrument_name,start,end,purpose,booking_method,status,approval_deadline,operator_id,pld_week,pld_slot,checkin_minutes,checkout_minutes,
+  ...(b.approved_by===u.id?{approved_by:u.id,approved_at:b.approved_at}:{}),
+  ...(b.reviewed_by===u.id?{reviewed_by:u.id,reviewed_at:b.reviewed_at}:{}),
+ };
 }
 export function requireBookingReviewers(d,b,now){
  if(!bookingInstrument(d,b)?.review_required)return;

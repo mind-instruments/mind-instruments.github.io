@@ -1,3 +1,4 @@
+import {statementKey,summarizeStatement} from './payables.js';
 // Browser-side OOXML export. No external service or worksheet data in local storage.
 const utf8=new TextEncoder();
 const xml=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -50,13 +51,15 @@ const amount=(v,f,s=3)=>v==null?{v:review,s:4,f}:{v,s,f};
 export function usageWorkbook(report,scope=''){
  const {rows,byLab,breakdown,totals}=report;
  if(!Array.isArray(rows)||rows.length>1048568||byLab.length+breakdown.length>1048555)throw Error('invalid_analysis_range');
- const total=(list,k)=>list.reduce((v,x)=>v+Math.round((x[k]??0)*100),0);
- if(new Set(rows.map(x=>x.id)).size!==rows.length||total(rows,'amount')!==total(byLab,'subtotal')||
-  total(rows,'amount')!==total(breakdown,'subtotal')||total(rows,'amount')!==total([totals],'subtotal')||
-  rows.filter(x=>x.amount===null).length!==totals.pending||[byLab,breakdown].some(a=>a.reduce((n,x)=>n+x.pending,0)!==totals.pending))throw Error('billing_check');
+ // A grand total alone cannot catch amounts assigned to the wrong lab. Reconcile
+ // each cached value with its own detail group, including missing-charge states.
+ const expected=summarizeStatement(rows);
+ const matches=(item,reference)=>item&&Object.keys(reference).every(field=>item[field]===reference[field]);
+ const groupMatches=(list,refs)=>list.length===refs.length&&refs.every((ref,i)=>matches(list[i],ref));
+ if(new Set(rows.map(x=>x.id)).size!==rows.length||rows.some(r=>!r.id||(r.reason?r.amount!==null:!Number.isFinite(r.amount)))||
+  !matches(totals,expected.totals)||!groupMatches(byLab,expected.byLab)||!groupMatches(breakdown,expected.breakdown))throw Error('billing_check');
  const labID=new Map(byLab.map((x,j)=>[x.lab_id,j+1]));
- const key=x=>JSON.stringify([x.lab_id,x.instrument_id,x.method,x.unit]);
- const groupID=new Map(breakdown.map((x,j)=>[key(x),j+1]));
+ const groupID=new Map(breakdown.map((x,j)=>[statementKey(x),j+1]));
  const title=report.from+' 至 '+report.to+'　'+scope+'　金額單位為新臺幣';
  const d=sheet([44,16,26,22,24,20,15,15,15,12,16,17,35,12,12],13);
  d.banner(2,'使用明細');d.banner(3,title,0);d.banner(5,'依預約編號去重。單價與計費量依該筆預約保留的費率及規則計算，待核對項目不列入已計價小計。',5);
@@ -64,7 +67,7 @@ export function usageWorkbook(report,scope=''){
  rows.forEach((r,j)=>{
   const i=8+j;
   d.row(i,[r.id,{v:Date.parse(r.day+'T00:00:00Z')/86400000+25569,s:7},r.lab,r.user,r.instrument,r.identity,decimal(r.booked),decimal(r.actual),decimal(r.quantity),r.unit,decimal(r.price),
-   amount(r.amount),{v:r.reason||'已計價',s:r.reason?4:0},labID.get(r.lab_id),groupID.get(key(r))],35);
+   amount(r.amount),{v:r.reason||'已計價',s:r.reason?4:0},labID.get(r.lab_id),groupID.get(statementKey(r))],35);
  });
  const end=rows.length+7;
  const s=sheet([30,17,16,16,19,16,19,19,20]);
@@ -73,7 +76,7 @@ export function usageWorkbook(report,scope=''){
  // Numeric group keys keep equal names, wildcards and renamed instruments apart.
  const range=c=>"'使用明細'!$"+c+"$8:$"+c+"$"+end;
  function metrics(x,i,summary){
-  const where=range(summary?'O':'P')+','+(summary?labID.get(x.lab_id):groupID.get(key(x)));
+  const where=range(summary?'O':'P')+','+(summary?labID.get(x.lab_id):groupID.get(statementKey(x)));
   const sum=c=>'SUMIFS('+range(c)+','+where+')';
   const price='IF(COUNTIFS('+where+','+range('N')+',"已計價")=0,"待核對",ROUND('+sum('M')+',2))';
   const check=decimal(x.pending,'COUNTIFS('+where+','+range('N')+',"<>已計價")',0);
@@ -100,6 +103,6 @@ export function usageWorkbook(report,scope=''){
  '_rels/.rels':links([['officeDocument','xl/workbook.xml']]),
  'xl/workbook.xml':prolog+'<workbook xmlns="'+ns+'" xmlns:r="'+rels+'"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="實驗室總表" sheetId="1" r:id="rId1"/><sheet name="使用明細" sheetId="2" r:id="rId2"/></sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>',
  'xl/_rels/workbook.xml.rels':links([['worksheet',files[1]],['worksheet',files[2]],['styles',files[3]]]),
- 'xl/styles.xml':styles,'xl/worksheets/sheet1.xml':s.finish(),'xl/worksheets/sheet2.xml':d.finish(rows.length?'B7:N'+end:'')
+ 'xl/styles.xml':styles,'xl/worksheets/sheet1.xml':s.finish(),'xl/worksheets/sheet2.xml':d.finish(rows.length?'B7:P'+end:'')
  });
 }

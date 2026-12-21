@@ -39,6 +39,11 @@ export function createWorkflowUI(context){
    return button(title,'attendance-'+(kind==='both'?'request':kind),b.id);
   }).join('');
  }
+ function sampleReview(x,b,c){
+  if(x.kind==='checkin'||(b?.billing?.method!=='sample'&&x.sample_count==null))return '';
+  const value=x.sample_count??b?.actual_sample_count;
+  return ' · '+c.t('實際樣品數','Actual samples')+' · '+(value==null?c.t('未填，待核對','Pending'):c.esc(value));
+ }
  function attendanceTime(x,c){
   if(x.kind==='checkin')return sideName(x.kind,c.t)+' · '+c.fmt(x.start);
   if(x.kind==='checkout')return sideName(x.kind,c.t)+' · '+c.fmt(x.end);
@@ -51,7 +56,7 @@ export function createWorkflowUI(context){
   return panel(t('出勤補登','Attendance corrections'),req.map(x=>{
    const b=d.bookings.find(b=>b.id===x.booking_id),canReview=management()&&x.status==='pending'&&![x.user_id,x.requested_by,x.operator_id,b?.operator_id].includes(viewer);
    const closed=x.closure_reason==='checkin_recorded'?t('已完成現場簽到','Checked in on site'):x.closure_reason==='checkout_recorded'?t('已完成現場簽退','Checked out on site'):'';
-   return '<article class="reservation"><strong>'+esc(username(x.user_id))+' · '+attendanceTime(x,c)+'</strong><p>'+
+   return '<article class="reservation"><strong>'+esc(username(x.user_id))+' · '+attendanceTime(x,c)+sampleReview(x,b,c)+'</strong><p>'+
     t('原預約','Original booking')+': '+esc(bookingReviewLabel(d,x.booking_id,fmt,t))+'</p><p>'+esc(x.reason)+'</p><small>'+
     c.label(x.status)+(x.review_reason||closed?' · '+esc(x.review_reason||closed):'')+'</small>'+
     (canReview?'<div class="card-actions">'+button(t('核准補登','Approve correction'),'attendance-approve',x.id)+button(t('退回','Decline'),'attendance-reject',x.id)+'</div>':'')+'</article>';
@@ -112,7 +117,7 @@ export function createWorkflowUI(context){
    const body='<p>'+esc(bookingReviewLabel(d,id,c.fmt,t))+' · '+t('台北時間','Taipei time')+'</p>'+
     (existing?'<p class="note">'+existing+'</p>':'')+
     (kind!=='checkout'?field(t('實際到場時間','Actual arrival'),timeInput('start',start)):'')+
-    (kind!=='checkin'?sampleField(b.billing,t,true)+field(t('實際離場時間','Actual departure'),timeInput('end',end))+
+    (kind!=='checkin'?sampleField(b.billing,t,true,b.actual_sample_count)+field(t('實際離場時間','Actual departure'),timeInput('end',end))+
       field(t('儀器狀態','Instrument condition'),'<select name="instrument_status" required>'+options(i.checkout_statuses.map(x=>[x.id,c.optionName(x)]),b.instrument_status?.id||'normal')+'</select>')+
       field(t('使用模式','Usage mode'),'<select name="usage_mode" required>'+options(i.modes.map(x=>[x.id,c.optionName(x)]),b.usage_mode?.id||'self')+'</select>'):'')+
     field(t('補登原因／使用說明','Correction reason / usage notes'),'<textarea name="reason" required maxlength="2000"></textarea>');
@@ -131,7 +136,7 @@ export function createWorkflowUI(context){
    const opposite=request.kind==='checkin'&&b?.checked_out_at?t('已簽退','Checked out')+' · '+c.fmt(b.checked_out_at):
     request.kind==='checkout'&&b?.checked_in_at?t('已簽到','Checked in')+' · '+c.fmt(b.checked_in_at):'';
    modal(t('審核補登','Review correction'),'<p>'+esc(c.username(request.user_id))+' · '+esc(bookingReviewLabel(d,request.booking_id,c.fmt,t))+'</p><p>'+
-    attendanceTime(request,c)+'</p>'+(opposite?'<p class="note">'+opposite+'</p>':'')+'<p>'+esc(request.reason)+'</p>'+
+    attendanceTime(request,c)+sampleReview(request,b,c)+'</p>'+(opposite?'<p class="note">'+opposite+'</p>':'')+'<p>'+esc(request.reason)+'</p>'+
     field(t('處理說明','Review reason'),'<textarea name="reason" required></textarea>'),
     f=>run(action==='attendance-approve'?'approve_attendance':'reject_attendance',{id,reason:f.get('reason')}));
    return true;

@@ -95,10 +95,22 @@ export function bindFeeEditor(form,current,d,t){
 }
 
 const pending=t=>t('收費待確認','Rate pending');
-export function tariff(d,i,t,day=Date.now()){
- const r=billingRule(i,day);
+export function tariff(d,i,t,days=Date.now()){
+ // Render only versions that apply to slot starts in the visible Taipei calendar.
+ const groups=[];
+ for(const day of Array.isArray(days)?days:[days]){
+  const r=billingRule(i,day),prev=groups.at(-1);
+  if(prev&&prev.r?.effective===r?.effective)prev.last=day;
+  else groups.push({r,first:day,last:day});
+ }
+ return groups.map(({r,first,last})=>{
+  const date=typeof first==='string'?first+(first!==last?' – '+last:''):'';
+  return tariffGroup(d,i,t,r,date);
+ }).join('');
+}
+function tariffGroup(d,i,t,r,date){
  const assisted=d.certifications?.some(c=>c.user_id===d.me.id&&c.instrument_id===i.id&&c.level==='assisted');
- const title='<b>'+t('收費標準','Rates')+'</b>';
+ const title='<b>'+t('收費標準','Rates')+(date?' · '+esc(date):'')+'</b>';
  if(!r||r.method==='none'||r.self_only&&assisted)return '<div class="rate-info">'+title+'<span>'+pending(t)+'</span></div>';
  const identity=r.uniform?r.rates[0].name:r.users[d.me.id]||r.labs[d.me.lab_id];
  const list=r.rates.map(row=>'<span class="'+(row.name===identity?'my-rate':'')+'">'+(r.uniform?'':esc(row.name)+' ')+(row.price==null?pending(t):cash(row.price)+' / '+esc(r.unit))+'</span>').join('');
@@ -114,10 +126,12 @@ export function quote(d,id,b,t){
 }
 export function lockedPrice(b,t){
  const r=b.billing;
- return '<span>'+(r.price==null?pending(t):esc(r.identity)+' · '+cash(r.price)+' / '+esc(r.unit))+'</span>';
+ if(!Object.hasOwn(r,'price'))return '';
+ const prefix=b.status==='pending'?t('送審試算，核准時確認','Estimate at submission, confirmed on approval')+' · ':'';
+ return '<span>'+prefix+(r.price==null?pending(t):esc(r.identity)+' · '+cash(r.price)+' / '+esc(r.unit))+'</span>';
 }
-export function sampleField(b,t,actual=false){
+export function sampleField(b,t,actual=false,n){
  if(b?.method!=='sample')return '';
- return inputLabel(actual?t('實際樣品數','Actual samples'):t('預計樣品數','Estimated samples'),'<input name="sample_count" type="number" min="1" max="1000000" step="1" placeholder="'+t('未填將列待核對','Pending if blank')+'">');
+ return inputLabel(actual?t('實際樣品數','Actual samples'):t('預計樣品數','Estimated samples'),'<input name="sample_count" type="number" min="1" max="1000000" step="1" value="'+esc(n)+'" placeholder="'+t('未填將列待核對','Pending if blank')+'">');
 }
 export const sampleArg=f=>f.get('sample_count')?{sample_count:Number(f.get('sample_count'))}:{};

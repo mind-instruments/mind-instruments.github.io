@@ -12,7 +12,7 @@ import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './han
 import {attendanceRevision,attendanceTimes,attendanceSettings} from './attendance.js';
 import {applyWorkflow, slotsFor,closeAttendanceRequests} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
-import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, configureInstrument, openingPolicy, openingStage, openingDayOffset, validatedOpeningPolicy, instrumentView, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
+import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, bookingTargetId, configureInstrument, openingPolicy, openingStage, openingDayOffset, validatedOpeningPolicy, instrumentView, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
 // Authoritative mutations execute on the server; the browser reuses validation for feedback.
 export const HOUR = 3600000;
 export const active = (u, now = Date.now()) => u?.status === 'approved' && !u.blacklisted_at && (!u.suspended_until || +new Date(u.suspended_until) <= now);
@@ -121,10 +121,18 @@ export {listedForBox};
 export function canSign(d,user,p,now=Date.now()){
  return canTakeItem(d.probe_tables?.find(t=>t.id===p.table_id),user,p,now);
 }
+// Operators record attendance and quantities. Charges belong to the requester and paying lab.
+function bookingView(u,b,now=Date.now()){
+ if(u.id===b.user_id||active(u,now)&&labAccess(u,b.lab_id))return b;
+ const {billing,pricing,hourly_rate,penalty_amount,...visible}=b;
+ if(billing?.method==='sample')visible.billing={method:'sample'};
+ return visible;
+}
 export function snapshot(d, id, calendarMode = 'simulated') {
   d=upgradeData(structuredClone(d));
   const u = d.users.find(x => x.id === id); need(u && !u.blacklisted_at, 'login_required');
   const inventory=boxInventory(d,u);
+  const retiredLabs=new Set(d.labs.filter(l=>l.deleted_at).map(l=>l.id));
   const ownOrManaged = x => x.user_id === id || x.operator_id === id || (active(u) && labAccess(u, x.lab_id));
   const usersById=new Map(d.users.map(x=>[x.id,x]));
   const certificationAccess=(targetId,instrumentId)=>targetId===id||(active(u)&&mayCertify(u,usersById.get(targetId),instrumentId));
@@ -137,19 +145,19 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     ...(managed.length?{review_candidates:reviewCandidates(d,u,managed),priority_members:d.users.filter(x=>x.status==='approved'&&!x.blacklisted_at||selected.has(x.id)).map(({id,name,lab_id})=>({id,name,lab_id}))}:{}),
     pld:pldSnapshot(d,u),
     probe_models:active(u)?visibleProbeModels(d,u):[],
-    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>instrumentView(i,u,active(u)&&instrumentAdmin(u,i))), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:priorityOpeningTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
+    fee_categories:feeCategories(d), version: d.version, schema_revision:d.schema_revision||6, certifications:(d.certifications||[]).filter(c=>certificationAccess(c.user_id,c.instrument_id)), instruments:(d.instruments||[defaultInstrument()]).map(i=>instrumentView(i,u,active(u)&&instrumentAdmin(u,i),retiredLabs)), me: u, labs: d.labs.filter(l=>!l.deleted_at), retired_labs:d.labs.filter(l=>l.deleted_at).map(({id,name})=>({id,name})), rules: { afm_sunday_time:priorityOpeningTime(d), global: d.rules.global, labs: system(u) ? d.rules.labs : { [u.lab_id]: d.rules.labs[u.lab_id] } }, calendarMode,
     ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => reviewing.has(x.id) || u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
     ...inventory,...stockProjection(d,u),
     // Occupancy is shared. Private fields and identities are not.
-    bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => (ownOrManaged(b)||historyAccess(d,u,'bookings',b.id)) ? { ...b } : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
+    bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => historyAccess(d,u,'bookings',b.id) ? b : ownOrManaged(b) ? bookingView(u,b) : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
     // A filtered inventory must not leak hidden probes through pending requests.
     purchases: d.purchases.filter(ownOrManaged), extensions: d.extensions.filter(ownOrManaged),
     usages: d.usages.filter(x => x.user_id === id || (active(u) && labAccess(u, x.lab_id ?? d.probes.find(p=>p.id===x.probe_id)?.lab_id))),
     audit: d.audit.filter(x => (!['set_certifications','certification_validity'].includes(x.action)||certificationAccess(x.user_id,x.instrument_id||d.certifications.find(c=>c.id===x.entity_id)?.instrument_id))&&(system(u)||x.action!=='set_blacklist')&&(x.actor_id === id || x.user_id === id || (active(u) && labAccess(u, x.lab_id)))),
     ...handoverSnapshot(d,u),...planning,notification_rules:d.notification_rules,
-    attendance_requests:d.attendance_requests.filter(ownOrManaged),
+    attendance_requests:d.attendance_requests.filter(ownOrManaged).map(x=>x.before?{...x,before:bookingView(u,x.before)}:x),
     stock_movements:d.stock_movements.filter(x=>active(u)&&labAccess(u,x.lab_id)),
     mail_jobs:d.mail_jobs.filter(x=>x.user_id===id||active(u)&&labAccess(u,x.lab_id)).map(({body,to,...x})=>x),
     calendar_jobs: active(u) && system(u) ? d.calendar_jobs : []
@@ -198,7 +206,8 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   need(!u.blacklisted_at, 'blacklisted');
   need(active(u, now) || action==='rename_self'&&u.status==='pending' || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
   const epoch=bookingEpoch(d,action,a);
-  if(a.attendance_revision!==undefined){const target=instrumentFor(d,action==='accept_waitlist'?d.waitlist.find(w=>w.id===a.id)?.instrument_id:a.instrument_id);need(a.attendance_revision===(typeof a.attendance_revision==='number'?(target?.mode_revision??0):attendanceRevision(target)),'stale_request');}
+  if(a.booking_unit_revision!==undefined)need(a.booking_unit_revision===(u.unit_revision??0),'unit_changed');
+  if(a.attendance_revision!==undefined){const target=instrumentFor(d,bookingTargetId(d,action,a));need(a.attendance_revision===(typeof a.attendance_revision==='number'?(target?.mode_revision??0):attendanceRevision(target)),'stale_request');}
   if(epoch!==undefined)need((a.booking_epoch===undefined?0:a.booking_epoch)===epoch,'booking_mode_changed');
   if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
   if(['save_stock_item','move_stock_item','classify_stock_table'].includes(action))return {data:d,result:stockCommand(d,u,action,a,stamp)};
@@ -487,6 +496,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
    const {id,status,condition,holder}=entity;
    return {data:d,result:{id,status,condition,holder}};
   }
+  if(['checkin_booking','checkout_booking'].includes(action))return {data:d,result:structuredClone(bookingView(u,entity,now))};
   // A command receipt can be replayed after the designated reviewer is removed.
   if(['approve_booking','reject_booking'].includes(action))return {data:d,result:structuredClone(reviewRow(d,u,entity))};
   return { data: d, result: structuredClone(entity) };

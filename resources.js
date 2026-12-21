@@ -43,9 +43,10 @@ export function openingStage(d,user,id=DEFAULT_INSTRUMENT){
  if(p&&(p.user_ids.includes(user.id)||p.lab_ids.includes(user.lab_id)))return 2;
  return 3;
 }
-export function instrumentView(i,user,admin){
+export function instrumentView(i,user,admin,retiredLabs){
  const result={...i,authorized_user_ids:admin?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===user.id)};
- if(!admin){delete result.reviewer_ids;scopeBilling(result,user);}
+ if(!admin)delete result.reviewer_ids;
+ scopeBilling(result,user,admin,retiredLabs);
  if(i.opening_policy&&!admin){
   const p=i.opening_policy;
   result.opening_policy={stages:p.stages,lab_ids:p.lab_ids.filter(id=>id===user.lab_id),user_ids:p.user_ids.filter(id=>id===user.id)};
@@ -80,7 +81,7 @@ export const instrumentAdmin=(u,i)=>u?.role==='system_admin'||u?.role==='lab_man
 export const certificationLevels=['none','assisted','basic','advanced'];
 // A week revision does not change when its instrument switches away and back.
 // Resolve record actions from the stored entity, never a caller-supplied instrument.
-export function bookingEpoch(d,action,a={}){
+export function bookingTargetId(d,action,a={}){
  const record=list=>d[list]?.find(x=>x.id===a.id);
  let id;
  if(action.startsWith('pld_'))id=a.instrument_id??LEGACY_WEEKLY;
@@ -89,14 +90,19 @@ export function bookingEpoch(d,action,a={}){
  else if(['approve_extension','reject_extension'].includes(action))id=record('extensions')?.instrument_id;
  else if(['accept_waitlist','cancel_waitlist'].includes(action))id=record('waitlist')?.instrument_id;
  else if(action==='cancel_series')id=record('booking_series')?.instrument_id;
+ return id;
+}
+export function bookingEpoch(d,action,a={}){
+ const id=bookingTargetId(d,action,a);
  if(id)return instrumentFor(d,id)?.booking_epoch??0;
 }
 export function stampBooking(d,action,args){
  if(!d||args?.booking_epoch!==undefined)return args;
  const epoch=bookingEpoch(d,action,args);
- if(epoch!==undefined&&['create_booking','create_bookings','create_series','import_bookings','accept_waitlist','pld_claim','pld_preferences'].includes(action)){
-  const id=action==='accept_waitlist'?d.waitlist?.find(w=>w.id===args.id)?.instrument_id:args.instrument_id;
-  return {...args,booking_epoch:epoch,attendance_revision:attendanceRevision(instrumentFor(d,id))};
+ if(epoch!==undefined&&['create_booking','create_bookings','create_series','import_bookings','create_training','accept_waitlist','pld_claim','pld_preferences'].includes(action)){
+  const id=bookingTargetId(d,action,args);
+  const unit=d.me?{booking_unit_revision:d.me.unit_revision??0}:{};
+  return {...args,...unit,booking_epoch:epoch,attendance_revision:attendanceRevision(instrumentFor(d,id))};
  }
  return epoch===undefined?args:{...args,booking_epoch:epoch};
 }

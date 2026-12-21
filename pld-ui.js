@@ -20,8 +20,9 @@ export function pldScreen(c){
   const phase={open:preferenceStatus,preview:t('試排中','Preview')+' · '+preferenceStatus,published:t('已公布','Published')};
   html+=`<p>${phase[w.phase]} · ${t('志願截止','Preference deadline')} ${new Date(w.deadline).toLocaleString(state.lang==='en'?'en-GB':'zh-TW',{timeZone:'Asia/Taipei'})}</p>`;
  }else html+=`<p>${t('本週尚未開放。','This week has not been opened.')}</p>`;
- html+=tariff(d,instrument,t,id)+'<div class="card-actions">'+actions+'</div>';
  const slots=weekSlots(id);
+ const starts=[...new Set(slots.filter(s=>s.part!==2||w?.nights?.includes(s.day)).map(s=>localDay(Date.parse(s.start))))];
+ html+=tariff(d,instrument,t,starts)+'<div class="card-actions">'+actions+'</div>';
  html+='<div class="panel table-scroll"><table class="probe-sheet"><thead><tr><th></th>'+slots.filter(s=>s.part===0).map(s=>'<th>'+s.day.slice(5)+'</th>').join('')+'</tr></thead><tbody>';
  for(let part=0;part<3;part++){
   html+='<tr><th>'+periods[part]+'</th>'+slots.filter(s=>s.part===part).map(s=>{

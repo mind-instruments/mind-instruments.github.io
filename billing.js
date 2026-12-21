@@ -56,15 +56,21 @@ export function saveBilling(d,a,i){
  if(a.billing===undefined)return {};
  if(i&&a.mode_revision!==i.mode_revision)throw Error('stale_request');
  const rule=cleanRule(d,i?.id,a.billing);
+ // Retired labs remain valid references in archived versions only.
+ if(d.labs.some(l=>l.deleted_at&&Object.hasOwn(rule.labs,l.id)))throw Error('lab_unavailable');
  const versions=(i?.billing_versions||[]).filter(r=>r.effective!==rule.effective);
  need(versions.length<256);
  versions.push(rule);versions.sort((a,b)=>a.effective.localeCompare(b.effective));
  return {billing_versions:versions,billing_revision:(i?.billing_revision||0)+1};
 }
-export function scopeBilling(i,u){
+export function scopeBilling(i,u,admin=false,retiredLabs){
  if(!i.billing_versions)return;
  const only=(map,key)=>key&&Object.hasOwn(map,key)?{[key]:map[key]}:{};
- i.billing_versions=i.billing_versions.map(r=>({...r,users:only(r.users,u.id),labs:only(r.labs,u.lab_id)}));
+ if(admin){
+  // Keep an old assignment out of a new editing form after lab retirement.
+  if(retiredLabs?.size)i.billing_versions=i.billing_versions.map(r=>({...r,
+   labs:Object.fromEntries(Object.entries(r.labs).filter(([id])=>!retiredLabs.has(id)))}));
+ }else i.billing_versions=i.billing_versions.map(r=>({...r,users:only(r.users,u.id),labs:only(r.labs,u.lab_id)}));
 }
 export function recordSamples(target,n,actual=false){
  if(n==null||n==='')return;

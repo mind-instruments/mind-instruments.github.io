@@ -43,7 +43,13 @@ export function analyze(data,actorId,filters={},now=Date.now()){
  const instrumentId=filters.instrument||'';assert(!instrumentId||data.instruments.some(i=>i.id===instrumentId),'instrument_not_found');
  const instruments=data.instruments.filter(i=>!instrumentId||i.id===instrumentId),ids=new Set(instruments.map(i=>i.id)),start=midnight(from),end=Math.min(midnight(to)+DAY,now);
  const inPeriod=time=>validTime(time)&&Date.parse(time)>=start&&Date.parse(time)<end;
- const allBookings=data.bookings.filter(b=>ids.has(resourceId(b))),ownBookings=allBookings.filter(b=>!lab||b.lab_id===lab);
+ const allBookings=data.bookings.filter(b=>ids.has(resourceId(b))),ownBookings=[],seen=new Set();
+ // Deduplicate only after applying access scope. Availability still uses all occupants.
+ for(const b of allBookings){
+  if((lab&&b.lab_id!==lab)||seen.has(b.id))continue;
+  if(b.id)seen.add(b.id);
+  ownBookings.push(b);
+ }
  const statement=labStatement(data,ownBookings,from,to,now,filters.payable==='1');
  if(filters.payable==='1')return {statement,scope:{admin,lab:lab||null,instrument:instrumentId||null}};
  const ownProbe=p=>!lab||p.lab_id===lab;
