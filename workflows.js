@@ -1,3 +1,4 @@
+import {recordSamples} from './billing.js';
 import {qualifiedOperator,enabled,certificationValid,validatePlanningSlot,reserveRequiredAccessories} from './planning-core.js';
 import {validTimestamp} from './dates.js';
 import {boxSlots,checkShape,reconcileBox} from './box-inventory.js';
@@ -54,6 +55,7 @@ function attendanceInput(d,b,a,now){
   const i=find(d.instruments,b.instrument_id);
   need(i.checkout_statuses.some(x=>x.id===a.instrument_status)&&i.modes.some(x=>x.id===a.usage_mode),'checkout_required');
   out.instrument_status=a.instrument_status;out.usage_mode=a.usage_mode;
+  if(b.billing?.method==='sample')recordSamples(out,a.sample_count);
  }
  if(kind==='both'){
   out.prior_start=b.checked_in_at||null;out.prior_end=b.checked_out_at||null;
@@ -78,6 +80,8 @@ function approveAttendance(d,b,x,now){
  if(proposed(x,'checkout')){
   const condition=i.checkout_statuses.find(o=>o.id===x.instrument_status),mode=i.modes.find(o=>o.id===x.usage_mode);
   need(condition&&mode,'checkout_required');
+  if(b.billing?.method==='sample')recordSamples(b,x.sample_count,true);
+  if(b.billing)b.billing_verified_end=end;
   Object.assign(b,{checked_out_at:end,instrument_status:{...condition},usage_mode:{...mode},notes:x.reason});
   if(condition.blocks_booking)i.status='maintenance';
  }

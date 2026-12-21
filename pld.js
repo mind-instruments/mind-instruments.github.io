@@ -1,3 +1,4 @@
+import {lockBilling} from './billing.js';
 import {certificationValid,notice,validatePlanningSlot,bookingExtras,requireBookingReviewers} from './planning-core.js';
 import {priced} from './pricing.js';
 import {currentBookingCertification,LEGACY_WEEKLY,instrumentAdmin,usesPreferences,instrumentFor} from './resources.js';
@@ -225,6 +226,7 @@ export function pldCommand(d,u,action,a,now,ctx){
    need(canSchedule(d,w,owner,s,now),'pld_conflict');
    const user=d.users.find(x=>x.id===owner),pricing=priced(d,user,ctx.rulesFor(d,user,instrumentId).hourly_rate);
    const b={...bookingExtras(d,user,{...s,instrument_id:instrumentId},now),id:crypto.randomUUID(),pld_week:id,pld_slot:s.key,instrument_id:instrumentId,instrument_name:instrument.name,user_id:owner,lab_id:user.lab_id,booking_method:'self',qualification_at_booking:d.certifications.find(c=>c.instrument_id===instrumentId&&c.user_id===owner).level,start:s.start,end:s.end,status:'booked',purpose:instrument.name,approved_by:admin?u.id:w.published_by,responsible_id:admin?u.id:w.published_by,created_at:stamp(now),pricing,hourly_rate:pricing.amount};
+   lockBilling(d,user,b,action==='pld_claim'&&owner===u.id?a:{});
    if(instrument.review_required){
     requireBookingReviewers(d,b,now);
     b.status='pending';b.calendar_status='awaiting_approval';

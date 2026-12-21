@@ -1,3 +1,5 @@
+import {lockBilling,recordSamples} from './billing.js';
+import {stockProjection,stockCommand,guardConvertedStock,setBoxCategory} from './consumables.js';
 import {validateWeeklyApproval,pldCommand,pldSnapshot,reconcilePld,pausedHolds,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
 import {boxInventory,canTakeItem,canViewItem,listedForBox,purchaseAllowed,setBoxAccess,filterBoxHistory} from './box-access.js';
@@ -128,7 +130,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
   const certificationAccess=(targetId,instrumentId)=>targetId===id||(active(u)&&mayCertify(u,usersById.get(targetId),instrumentId));
   const certifier=active(u)&&u.role==='instrument_manager'&&u.managed_instrument_ids?.length;
   const managed=active(u)?d.instruments.filter(i=>instrumentAdmin(u,i)):[];
-  const selected=new Set(managed.flatMap(i=>i.opening_policy?.user_ids||[]));
+  const selected=new Set(managed.flatMap(i=>[...(i.opening_policy?.user_ids||[]),...Object.keys(i.billing_versions?.at(-1)?.users||{})]));
   const planning=planningSnapshot(d,u);
   const reviewing=new Set(planning.delegated_bookings.map(b=>b.user_id));
   const result = {
@@ -139,7 +141,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => reviewing.has(x.id) || u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
-    ...inventory,
+    ...inventory,...stockProjection(d,u),
     // Occupancy is shared. Private fields and identities are not.
     bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => (ownOrManaged(b)||historyAccess(d,u,'bookings',b.id)) ? { ...b } : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
     // A filtered inventory must not leak hidden probes through pending requests.
@@ -160,7 +162,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     const detail={...event.detail};
     for(const side of ['before','after']){
       if(!detail[side]||typeof detail[side]!=='object')continue;
-      const {opening_policy,authorized_user_ids,manager_ids,reviewer_ids,user_ids,lab_ids,...visible}=detail[side];
+      const {billing_versions,opening_policy,authorized_user_ids,manager_ids,reviewer_ids,user_ids,lab_ids,...visible}=detail[side];
       detail[side]=visible;
     }
     return {...event,detail};
@@ -199,6 +201,8 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   if(a.attendance_revision!==undefined){const target=instrumentFor(d,action==='accept_waitlist'?d.waitlist.find(w=>w.id===a.id)?.instrument_id:a.instrument_id);need(a.attendance_revision===(typeof a.attendance_revision==='number'?(target?.mode_revision??0):attendanceRevision(target)),'stale_request');}
   if(epoch!==undefined)need((a.booking_epoch===undefined?0:a.booking_epoch)===epoch,'booking_mode_changed');
   if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
+  if(['save_stock_item','move_stock_item','classify_stock_table'].includes(action))return {data:d,result:stockCommand(d,u,action,a,stamp)};
+  guardConvertedStock(d,action,a);
   if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}
   if(action==='preview_history'||action==='import_history'){
     const result=importHistory(d,u,a.rows,a.reason,now);
@@ -215,7 +219,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   const checkMethod=b=>need(!b.booking_method||b.booking_method===bookingMethod(d,b.user_id,resourceId(b)),'booking_qualification_changed');
   const booking = () => find(d.bookings, a.id);
   const ownerOrManager = b => b.user_id === u.id || active(u, now) && manages(u, find(d.users, b.user_id));
-  const approveBooking = b => { const t = find(d.users, b.user_id); need(canApprove(d,u,b,now) && b.status === 'pending', 'forbidden');need(now<+new Date(b.approval_deadline||b.start),'approval_deadline'); reviewExpiredHolds(d,now,validateSlot,b); if(b.pld_week)validateWeeklyApproval(d,b,now);else validateSlot(d, t, b.start, b.end, now, b.id,false,resourceId(b));checkMethod(b);reserveRequiredAccessories(d,b); Object.assign(b, { status: 'booked', approved_by: u.id, responsible_id: u.id, approved_at: stamp, pricing:priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate),hourly_rate: priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate).amount }); queueCalendar(d, b, calendarMode, stamp); };
+  const approveBooking = b => { const t = find(d.users, b.user_id); need(canApprove(d,u,b,now) && b.status === 'pending', 'forbidden');need(now<+new Date(b.approval_deadline||b.start),'approval_deadline'); reviewExpiredHolds(d,now,validateSlot,b); if(b.pld_week)validateWeeklyApproval(d,b,now);else validateSlot(d, t, b.start, b.end, now, b.id,false,resourceId(b));checkMethod(b);reserveRequiredAccessories(d,b);lockBilling(d,t,b); Object.assign(b, { status: 'booked', approved_by: u.id, responsible_id: u.id, approved_at: stamp, pricing:priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate),hourly_rate: priced(d,t,rulesFor(d,t,resourceId(b)).hourly_rate).amount }); queueCalendar(d, b, calendarMode, stamp); };
   const approvePurchase = p => { const t = find(d.users, p.user_id), item = find(d.probes, p.probe_id); need(active(t,now), 'inactive'); need(t.lab_id===p.lab_id,'wrong_lab'); need(purchaseAllowed(d,d.probe_tables.find(b=>b.id===item.table_id),t,now,item),'box_restricted'); need(p.status === 'pending' && (!item.lab_id) && item.status === 'available' && (!item.condition||item.condition==='good') && d.probe_tables.find(t=>t.id===item.table_id)?.status==='published', 'stock_unavailable'); // A purchase transfers custody. Former center permissions must not become pickup grants.
     delete item.view_access;delete item.take_access;
     Object.assign(item,{lab_id:p.lab_id,grants:[t.id]});
@@ -230,6 +234,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   }
   if(['plan_maintenance','close_maintenance','cancel_training'].includes(action)&&workflow)
     refreshWaitlist(d,now,validateSlot,[workflow]);
+  if(action==='add_probe_table'&&workflow)setBoxCategory(d,workflow,a);
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,...(action==='certification_validity'?{instrument_id:workflow.after.instrument_id}:{}),actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
     case 'create_bookings': {
@@ -250,6 +255,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       need(!d.bookings.some(b => resourceId(b)===instrument_id && b.user_id === u.id && b.status === 'pending' && +new Date(a.start) < +new Date(b.end) && +new Date(a.end) > +new Date(b.start)), 'duplicate_request');
       const method=bookingMethod(d,u.id,instrument_id);need(a.booking_method==null||a.booking_method===method,'booking_method_denied');
       const b = { ...bookingExtras(d,u,{...a,instrument_id},now),...bookingAccount(d,u,a.lab_account_id),id: uid(), instrument_id,booking_method:method,qualification_at_booking:qualification(d,u.id,instrument_id),instrument_name:instrumentFor(d,instrument_id).name, user_id: u.id, lab_id: u.lab_id, start: a.start, end: a.end, purpose: text(a.purpose), created_at: stamp, status: confirmed ? 'booked' : 'pending', calendar_status: confirmed ? 'pending' : 'awaiting_approval', pricing:priced(d,u,rulesFor(d,u,instrument_id).hourly_rate),hourly_rate: priced(d,u,rulesFor(d,u,instrument_id).hourly_rate).amount };
+      lockBilling(d,u,b,a);
       if (confirmed) { b.approved_by = u.id; b.responsible_id = u.id; queueCalendar(d, b, calendarMode, stamp); }
       if(!confirmed){requireBookingReviewers(d,b,now);b.approval_batch=b.id;}
       d.bookings.push(b); entity = b; break;
@@ -265,6 +271,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       const instrument=instrumentFor(d,resourceId(entity)),status=instrument.checkout_statuses.find(x=>x.id===a.instrument_status),mode=instrument.modes.find(x=>x.id===a.usage_mode);
       need(status&&mode,'checkout_required');need(!status.requires_notes||text(a.notes,5000),'notes_required');
       need(!entity.checked_out_at&&now>=Date.parse(entity.checked_in_at),'stale_request');closeAttendanceRequests(d,entity,'checkout',stamp);
+      if(entity.billing?.method==='sample')recordSamples(entity,a.sample_count,true);
       Object.assign(entity,{status:'completed',checked_out_at:stamp,checked_out_by:u.id,notes:text(a.notes,5000),instrument_status:{...status},usage_mode:{...mode}});
       if(status.blocks_booking){instrument.status='maintenance';instrument.issue_booking_id=entity.id;}
       for(const x of d.extensions.filter(x=>x.booking_id===entity.id&&x.status==='pending'))x.status='cancelled';break;
@@ -384,6 +391,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
         const name=labName(d,a.name,lab.id);detail={before:lab.name,after:name};lab.name=name;
       }else{
         need(a.confirm===true,'confirmation_required');
+        need(!(d.stock_items||[]).some(item=>item.lab_id===lab.id&&item.quantity),'lab_in_use');
         need(lab.id!=='center'&&!d.users.some(x=>x.lab_id===lab.id||x.requested_lab_id===lab.id),'lab_in_use');
         need(![...d.bookings,...d.purchases,...d.extensions,...d.attendance_requests].some(x=>x.lab_id===lab.id&&x.status==='pending'),'lab_in_use');
         for(const item of d.instruments)if(item.opening_policy?.lab_ids.includes(lab.id)){

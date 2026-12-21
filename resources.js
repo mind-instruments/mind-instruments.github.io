@@ -1,3 +1,5 @@
+import {saveBilling,scopeBilling} from './billing.js';
+import {applyCategories} from './consumables.js';
 import {attendanceRevision} from './attendance.js';
 import {upgradePlanning,certificationValid,enabled,reviewEligible} from './planning-core.js';
 import {upgradeWorkflows} from './workflows.js';
@@ -43,7 +45,7 @@ export function openingStage(d,user,id=DEFAULT_INSTRUMENT){
 }
 export function instrumentView(i,user,admin){
  const result={...i,authorized_user_ids:admin?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===user.id)};
- if(!admin)delete result.reviewer_ids;
+ if(!admin){delete result.reviewer_ids;scopeBilling(result,user);}
  if(i.opening_policy&&!admin){
   const p=i.opening_policy;
   result.opening_policy={stages:p.stages,lab_ids:p.lab_ids.filter(id=>id===user.lab_id),user_ids:p.user_ids.filter(id=>id===user.id)};
@@ -133,7 +135,7 @@ export function configureInstrument(d,u,a,existing,now=Date.now()){
  const preference_deadline=pref('preference_deadline'),offer_minutes=pref('offer_minutes');
  if(preference_deadline!==undefined)need(validClock(preference_deadline),'invalid_input');
  if(offer_minutes!==undefined)need(Number.isInteger(offer_minutes)&&offer_minutes>=1&&offer_minutes<=1440,'invalid_input');
- const settings={booking_mode,sunday_opening,mode_revision:(existing?.mode_revision||0)+1};
+ const settings={...saveBilling(d,a,existing),booking_mode,sunday_opening,mode_revision:(existing?.mode_revision||0)+1};
  if(booking_mode==='tiered'&&a.opening_policy!==undefined){
   if(existing)need(a.mode_revision===existing.mode_revision,'stale_request');
   settings.opening_policy=validatedOpeningPolicy(d,a.opening_policy,existing?.opening_policy);
@@ -174,5 +176,6 @@ export function configureInstrument(d,u,a,existing,now=Date.now()){
   need(existing.reviewer_ids.some(id=>reviewEligible(d.users.find(x=>x.id===id),instrument,now)),'invalid_reviewers');
  }
  let rules=null;if(a.rules){const r=a.rules;need(Number.isInteger(r.start_hour)&&Number.isInteger(r.end_hour)&&r.start_hour>=0&&r.end_hour<=24&&r.start_hour<r.end_hour&&Number.isInteger(r.max_hours)&&r.max_hours>=1&&r.max_hours<=24&&['all','advanced','closed'].includes(r.weekend)&&['all','advanced','closed'].includes(r.evening)&&['system_admin','lab_manager'].includes(r.extension_role),'invalid_rules');need(r.hourly_rate==null||Number.isFinite(r.hourly_rate)&&r.hourly_rate>=0,'invalid_price');rules={start_hour:r.start_hour,end_hour:r.end_hour,max_hours:r.max_hours,weekend:r.weekend,evening:r.evening,extension_role:r.extension_role,hourly_rate:r.hourly_rate??null};}
+ applyCategories(settings,existing,a);
  return {...settings,id:existing?.id||crypto.randomUUID(),name:trim(a.name),location:trim(a.location).slice(0,200),status:a.status,access:u.role==='system_admin'?a.access:existing.access,authorized_user_ids:ids,manager_ids:managerIds,rules,modes,checkout_statuses:statuses};
 }

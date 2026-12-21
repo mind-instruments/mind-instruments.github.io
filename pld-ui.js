@@ -1,3 +1,4 @@
+import {tariff,quote} from './billing-ui.js';
 import {attendanceSummary} from './attendance.js';
 import {localDay,weekMonday,weekSlots,rotatedRoster} from './pld.js';
 const periods=['09:00–16:00','16:00–24:00','24:00–09:00'];
@@ -19,7 +20,7 @@ export function pldScreen(c){
   const phase={open:preferenceStatus,preview:t('試排中','Preview')+' · '+preferenceStatus,published:t('已公布','Published')};
   html+=`<p>${phase[w.phase]} · ${t('志願截止','Preference deadline')} ${new Date(w.deadline).toLocaleString(state.lang==='en'?'en-GB':'zh-TW',{timeZone:'Asia/Taipei'})}</p>`;
  }else html+=`<p>${t('本週尚未開放。','This week has not been opened.')}</p>`;
- html+='<div class="card-actions">'+actions+'</div>';
+ html+=tariff(d,instrument,t,id)+'<div class="card-actions">'+actions+'</div>';
  const slots=weekSlots(id);
  html+='<div class="panel table-scroll"><table class="probe-sheet"><thead><tr><th></th>'+slots.filter(s=>s.part===0).map(s=>'<th>'+s.day.slice(5)+'</th>').join('')+'</tr></thead><tbody>';
  for(let part=0;part<3;part++){
@@ -53,7 +54,7 @@ export async function pldAction(c,action,key){
     `<div class="panel"><strong>${esc(name(r.user_id))}</strong><div class="form-grid">${field(t('組別','Group'),`<select name="g${i}">${options([['',t('不列入','Exclude')],['博士生',t('博士生','PhD')],['碩士生',t('碩士生','Master’s')],['專題生',t('專題生','Project student')]],r.group)}</select>`)}${field(t('順位','Order'),input('r'+i,i+1,1,500))}${field(t('上限','Limit'),input('l'+i,r.limit,0,21))}</div></div>`).join(''),f=>submit('pld_setup',{deadline:id+'T'+f.get('deadline')+':00+08:00',offer_minutes:Number(f.get('minutes')),nights:f.getAll('nights'),roster:rows.map((r,i)=>({user_id:r.user_id,group:f.get('g'+i),limit:Number(f.get('l'+i)),order:Number(f.get('r'+i))})).filter(r=>r.group).sort((a,b)=>a.order-b.order)}));
  }else if(action==='pld-pref'){
   const pref=w.preferences[d.me.id]||{total:1,ranks:[]};
-  modal(t('每週志願','Weekly preferences'),field(t('希望取得的總格數','Total blocks requested'),input('total',pref.total,0,21))+'<p>'+t('可接受的時段填 1、2、3…，1 為最優先，其餘留白。','Rank acceptable slots starting at 1. Leave other slots blank.')+'</p><div class="form-grid">'+slots.filter(isOpen).map(s=>field(label(s),input('s'+s.key,pref.ranks.includes(s.key)?pref.ranks.indexOf(s.key)+1:'',1,21)+attendanceSummary(d,s,instrument,t))).join('')+'</div>',f=>{
+  modal(t('每週志願','Weekly preferences'),field(t('希望取得的總格數','Total blocks requested'),input('total',pref.total,0,21))+'<p>'+t('可接受的時段填 1、2、3…，1 為最優先，其餘留白。','Rank acceptable slots starting at 1. Leave other slots blank.')+'</p><div class="form-grid">'+slots.filter(isOpen).map(s=>field(label(s),input('s'+s.key,pref.ranks.includes(s.key)?pref.ranks.indexOf(s.key)+1:'',1,21)+attendanceSummary(d,s,instrument,t)+quote(d,instrument.id,s,t))).join('')+'</div>',f=>{
    const ranked=slots.filter(s=>f.get('s'+s.key)).map(s=>[s.key,Number(f.get('s'+s.key))]).sort((a,b)=>a[1]-b[1]);if(new Set(ranked.map(x=>x[1])).size!==ranked.length)throw Error('pld_rank');
    return submit('pld_preferences',{total:Number(f.get('total')),ranks:ranked.map(x=>x[0])});
   });
@@ -68,7 +69,7 @@ export async function pldAction(c,action,key){
   const offer=wait?.status==='offered'?wait:null;
   const choices=owner===d.me.id?[['pld_release',t('釋出此格','Release block')]]:offer?[['pld_claim',t('接受候補','Accept offer')],['pld_decline',t('婉拒','Decline')]]:owner?wait?[]:[['pld_wait',t('登記候補','Join waitlist')]]:held?[]:[['pld_claim',t('預約此格','Book block')]];
   const info=held?t('此格保留給收到邀請的候補者。','This block is reserved for the invited person.'):t('已登記候補','On waiting list');
-  modal(label(slots.find(s=>s.key===key)),attendanceSummary(d,slots.find(s=>s.key===key),instrument,t)+(instrument.review_required?t('<p>預約需經指定人員審核。</p>','<p>Designated review required.</p>'):'')+(choices.length?field(t('操作','Action'),`<select name="op">${options(choices,choices[0][0])}</select>`):info),choices.length?f=>submit(f.get('op'),offer?{slot:key,offer_id:offer.id}:{slot:key}):undefined);
+  modal(label(slots.find(s=>s.key===key)),attendanceSummary(d,slots.find(s=>s.key===key),instrument,t)+quote(d,instrument.id,slots.find(s=>s.key===key),t)+(instrument.review_required?t('<p>預約需經指定人員審核。</p>','<p>Designated review required.</p>'):'')+(choices.length?field(t('操作','Action'),`<select name="op">${options(choices,choices[0][0])}</select>`):info),choices.length?f=>submit(f.get('op'),offer?{slot:key,offer_id:offer.id}:{slot:key}):undefined);
  }
  return true;
 }

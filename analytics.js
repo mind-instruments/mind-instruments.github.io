@@ -1,3 +1,4 @@
+import {labStatement} from './payables.js';
 import {bufferWindow,dateException,overlaps} from './planning-core.js';
 import {resourceId} from './resources.js';
 const HOUR=3600000,DAY=24*HOUR;
@@ -32,16 +33,19 @@ function unionHours(intervals,from,to){
 
 export function analyze(data,actorId,filters={},now=Date.now()){
  const actor=data.users.find(u=>u.id===actorId);
- assert(actor&&['system_admin','lab_manager'].includes(actor.role)&&actor.status==='approved'&&(!actor.suspended_until||Date.parse(actor.suspended_until)<=now),'forbidden');
+ assert(actor&&!actor.blacklisted_at&&['system_admin','lab_manager'].includes(actor.role)&&actor.status==='approved'&&(!actor.suspended_until||Date.parse(actor.suspended_until)<=now),'forbidden');
  const admin=actor.role==='system_admin',today=dayOf(now),from=filters.from||addDay(today,-29),to=filters.to||today;
  assert(normalizeDay(from)&&normalizeDay(to)&&from<=to&&to<=today&&(midnight(to)-midnight(from))/DAY<366);
  const lab=admin?(filters.lab||''):actor.lab_id;
+ if(!admin)assert(!!lab,'forbidden');
  assert(!lab||data.labs.some(l=>l.id===lab),'invalid_input');
  if(!admin&&filters.lab&&filters.lab!==lab)throw Error('forbidden');
  const instrumentId=filters.instrument||'';assert(!instrumentId||data.instruments.some(i=>i.id===instrumentId),'instrument_not_found');
  const instruments=data.instruments.filter(i=>!instrumentId||i.id===instrumentId),ids=new Set(instruments.map(i=>i.id)),start=midnight(from),end=Math.min(midnight(to)+DAY,now);
  const inPeriod=time=>validTime(time)&&Date.parse(time)>=start&&Date.parse(time)<end;
  const allBookings=data.bookings.filter(b=>ids.has(resourceId(b))),ownBookings=allBookings.filter(b=>!lab||b.lab_id===lab);
+ const statement=labStatement(data,ownBookings,from,to,now,filters.payable==='1');
+ if(filters.payable==='1')return {statement,scope:{admin,lab:lab||null,instrument:instrumentId||null}};
  const ownProbe=p=>!lab||p.lab_id===lab;
  const probes=data.probes.filter(p=>ids.has(resourceId(p))&&ownProbe(p)&&data.probe_tables?.find(t=>t.id===p.table_id)?.status!=='draft');
  const days=Array.from({length:Math.round((midnight(to)-start)/DAY)+1},(_,n)=>({day:addDay(from,n),booked:0,actual:0,capacity:0,instrumentRevenue:0,consumableRevenue:0,noShowRevenue:0}));
@@ -95,5 +99,5 @@ export function analyze(data,actorId,filters={},now=Date.now()){
  const total=days.reduce((a,d)=>{for(const k of ['booked','actual','capacity','instrumentRevenue','consumableRevenue','noShowRevenue'])a[k]+=d[k];return a;},{booked:0,actual:0,capacity:0,instrumentRevenue:0,consumableRevenue:0,noShowRevenue:0});
  const unverifiedHours=ownBookings.filter(b=>b.status==='checked_in'&&Date.parse(b.end)<now).reduce((n,b)=>n+duration(Date.parse(b.end),now,start,end),0);
  const details=ownBookings.filter(b=>Date.parse(b.start)<end&&Date.parse(b.end)>start).map(b=>({id:b.id,instrument:b.instrument_name||resourceId(b),status:b.status,start:b.start,end:b.end,checked_in_at:b.checked_in_at||null,checked_out_at:b.checked_out_at||null,hourly_rate:b.hourly_rate??null,lab_id:b.lab_id}));
- return {unverifiedHours,details,asOf:new Date(now).toISOString(),from,to,scope:{lab:lab||null,admin},total:{...total,costAdjustment,completed,missingRate,missingAttendance,missingPurchasePrice,utilization:total.capacity?total.actual/total.capacity:null,futureFree:future.flatMap(d=>d.slots).reduce((n,s)=>n+s.free,0),futureCapacity:future.flatMap(d=>d.slots).reduce((n,s)=>n+s.capacity,0)},days,byInstrument,future,consumables};
+ return {statement,unverifiedHours,details,asOf:new Date(now).toISOString(),from,to,scope:{lab:lab||null,admin},total:{...total,costAdjustment,completed,missingRate,missingAttendance,missingPurchasePrice,utilization:total.capacity?total.actual/total.capacity:null,futureFree:future.flatMap(d=>d.slots).reduce((n,s)=>n+s.free,0),futureCapacity:future.flatMap(d=>d.slots).reduce((n,s)=>n+s.capacity,0)},days,byInstrument,future,consumables};
 }

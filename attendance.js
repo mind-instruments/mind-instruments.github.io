@@ -4,7 +4,7 @@ const minute=60000;
 // Opening priorities have separate live validation, so a priority change
 // must not mask a precise "not open yet" error with a generic stale form.
 export function attendanceRevision(i){
- return JSON.stringify([i?.checkin_minutes??null,i?.checkout_minutes??null,!!i?.review_required]);
+ return JSON.stringify([i?.checkin_minutes??null,i?.checkout_minutes??null,!!i?.review_required,i?.billing_revision??0]);
 }
 export function attendanceSettings(args,previous){
  const {checkin_minutes:ci,checkout_minutes:co}=args;

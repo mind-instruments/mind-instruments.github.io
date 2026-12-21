@@ -1,9 +1,9 @@
 const keys=['view_access','take_access'];
 
-export function accessFields(c,record,position=false){
+export function accessFields(c,record,position=false,quantity=false){
  const {t,field,options}=c;
  const modes=[
-  ['original',position?t('沿用針盒設定','Inherit box rules'):t('沿用原有規則','Use existing rules')],
+  ['original',quantity&&!record?t('預設權限','Default access'):position?t('沿用針盒設定','Inherit box rules'):t('沿用原有規則','Use existing rules')],
   ['all',t('所有使用者','All users')],['labs',t('指定實驗室或單位','Selected labs or units')],
   ['users',t('指定使用者','Selected users')],['managers',t('僅限管理者','Managers only')]
  ];
@@ -13,7 +13,7 @@ export function accessFields(c,record,position=false){
     '<div data-pick="'+key+'" hidden><input type="search" class="search" aria-label="'+title+' '+t('搜尋','Search')+'"><small role="status"></small><div class="box-members"></div></div></div>';
  }).join('');
  return '<div class="form-grid box-access">'+fields+'</div><p class="note">'+
-   t('領用包含查看。指定的領用範圍會取代原格位授權，帳號仍須具備領用資格。','Sign-out includes viewing. A selected scope replaces the position grants. Account eligibility still applies.')+'</p>';
+   (quantity?t('領用包含查看。各品項分別授權，帳號仍須具備領用資格。','Sign-out includes viewing. Access is independent for each item and account eligibility still applies.'):t('領用包含查看。指定的領用範圍會取代原格位授權，帳號仍須具備領用資格。','Sign-out includes viewing. A selected scope replaces the position grants. Account eligibility still applies.'))+'</p>';
 }
 
 export function bindAccessFields({d,t,esc},record){

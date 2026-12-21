@@ -1,4 +1,5 @@
 export const labels = {
+ save_stock_item:['耗材品項已儲存','Inventory item saved'],move_stock_item:['庫存已更新','Stock updated'],classify_stock_table:['耗材已歸類','Category assigned'],
  instrument_manager:['儀器管理員','Instrument manager'],
  request_lab_change:['已送出所屬單位變更申請','Affiliation change requested'],
  withdraw_lab_change:['已撤回所屬單位變更申請','Affiliation request withdrawn'],
@@ -12,6 +13,12 @@ export const labels = {
  create_booking:['送出預約','Booking submitted'],approve_booking:['核准預約','Booking approved'],reject_booking:['拒絕預約','Booking declined'],cancel_booking:['取消預約','Booking cancelled'],checkin_booking:['預約簽到','Checked in'],checkout_booking:['預約簽退','Checked out'],request_extension:['申請延長','Extension requested'],approve_extension:['核准延長','Extension approved'],reject_extension:['拒絕延長','Extension declined'],purchase_probe:['購買耗材','Consumable purchase'],approve_purchase:['核准購買','Purchase approved'],reject_purchase:['拒絕購買','Purchase declined'],sign_probe:['簽署耗材','Item signed out'],return_probe:['歸還耗材','Item returned'],probe_condition:['更新耗材狀況','Condition updated'],probe_permissions:['變更耗材權限','Probe access changed'],review_probe:['檢查耗材','Item reviewed'],add_probe:['耗材入庫','Item added'],update_user:['變更帳號權限','Account updated'],update_rules:['變更規則','Rules updated'],retry_calendar:['重試日曆同步','Calendar retry']
 };
 export const errors = {
+ invalid_category:['請檢查類別名稱是否重複或空白。每台儀器最多 40 個類別，限一個格位類別。','Enter distinct category names. Up to 40 categories and one position layout per instrument.'],
+ category_in_use:['既有類別只能改名或調整順序。','Existing categories can only be renamed or reordered.'],
+ invalid_quantity:['請輸入有效的整數數量。','Enter a valid whole quantity.'],
+ stock_shortage:['庫存不足，請重新確認數量。','Insufficient stock. Check the requested quantity.'],
+ duplicate_stock_item:['這個類別已有同名品項，請更改名稱。','An item with this name already exists in this category.'],
+ stock_classification_locked:['請先完成發佈、入庫、領用歸還、檢查或採購審核。若所有權或個別授權不一致，請先核對。','Resolve any draft, delivery, loan, inspection, purchase, ownership or access issues before assigning a category.'],
  unit_changed:['成員所屬單位已變更，未儲存這次操作。請重新整理，核對單位與權限。','The member’s unit changed. Nothing was saved. Reload and check the current unit and permissions.'],
  managed_instruments_required:['請至少選擇一台負責儀器。','Select at least one assigned instrument.'],
  instrument_scope_changed:['負責儀器已變更，請關閉視窗並重新整理。','Assignments changed. Close this dialog and reload.'],
