@@ -1,4 +1,5 @@
-import {qualifiedOperator} from './planning-core.js';
+import {qualifiedOperator,enabled,certificationValid,validatePlanningSlot,reserveRequiredAccessories} from './planning-core.js';
+import {validTimestamp} from './dates.js';
 import {boxSlots,checkShape,reconcileBox} from './box-inventory.js';
 import {setBoxAccess} from './box-access.js';
 import {upgradeHandovers} from './handover.js';
@@ -16,6 +17,100 @@ export function upgradeWorkflows(d){
  d.notification_rules||={checkin_before:15,checkin_close:10,checkin_reminder:5,checkout_reminder:10,escalation:60};
  for(const t of d.probe_tables||[]){t.status||='published';t.revision||=1;t.ordered_quantity??=d.probes.filter(p=>p.table_id===t.id).length;t.received_quantity??=d.probes.filter(p=>p.table_id===t.id).length;t.default_grants||=[];}
  return upgradeHandovers(d);
+}
+const correctable=b=>['booked','checked_in','no_show','completed','released'].includes(b.status);
+const both=x=>!x.kind||x.kind==='both';
+const proposed=(x,side)=>both(x)||x.kind===side;
+function validateAttendanceTimes(start,end,now){
+ for(const value of [start,end])if(value!=null)need(validTimestamp(value)&&Date.parse(value)<=now,'invalid_time');
+ if(start&&end){
+  const duration=Date.parse(end)-Date.parse(start);
+  need(duration>=0&&duration<=24*3600000,'invalid_time');
+ }
+}
+function attendanceInput(d,b,a,now){
+ // Legacy clients submit both timestamps. Never overwrite an existing opposite
+ // timestamp on a one-sided repair, even if the other value came from a stale tab.
+ let kind=a.kind??(a.start&&a.end?'both':a.start?'checkin':'checkout');
+ need(['checkin','checkout','both'].includes(kind));
+ if(kind==='both'&&!b.checked_in_at&&!b.checked_out_at)need(!a.kind&&b.checkin_minutes==null,'stale_request');
+ if(kind==='both'&&!!b.checked_in_at!==!!b.checked_out_at){
+  need(!a.kind,'stale_request');
+  if(b.checked_in_at){need(Date.parse(a.start)===Date.parse(b.checked_in_at),'stale_request');kind='checkout';}
+  else{need(Date.parse(a.end)===Date.parse(b.checked_out_at),'stale_request');kind='checkin';}
+ }else if(kind==='checkin'){
+  need(!b.checked_in_at,'stale_request');need(a.end==null&&a.instrument_status==null&&a.usage_mode==null);
+ }else if(kind==='checkout'){
+  need(!b.checked_out_at,'stale_request');need(a.start==null);
+ }
+ const pending=d.attendance_requests.filter(x=>x.booking_id===b.id&&x.status==='pending');
+ need(!pending.some(x=>kind==='both'||proposed(x,kind)),'duplicate_request');
+ const out={kind};
+ if(kind!=='checkout'){
+  need(validTimestamp(a.start),'invalid_time');out.start=new Date(a.start).toISOString();
+ }
+ if(kind!=='checkin'){
+  need(validTimestamp(a.end),'invalid_time');out.end=new Date(a.end).toISOString();
+  const i=find(d.instruments,b.instrument_id);
+  need(i.checkout_statuses.some(x=>x.id===a.instrument_status)&&i.modes.some(x=>x.id===a.usage_mode),'checkout_required');
+  out.instrument_status=a.instrument_status;out.usage_mode=a.usage_mode;
+ }
+ if(kind==='both'){
+  out.prior_start=b.checked_in_at||null;out.prior_end=b.checked_out_at||null;
+ }
+ validateAttendanceTimes(out.start||b.checked_in_at||pending[0]?.start,out.end||b.checked_out_at||pending[0]?.end,now);
+ return out;
+}
+function approveAttendance(d,b,x,now){
+ need(correctable(b)&&b.user_id===x.user_id&&b.lab_id===x.lab_id&&b.instrument_id===x.instrument_id&&
+     (b.operator_id||null)===(x.operator_id||null),'stale_request');
+ need(!x.booking_start||x.booking_start===b.start,'stale_request');
+ if(both(x)){
+  if('prior_start'in x)need((b.checked_in_at||null)===x.prior_start&&(b.checked_out_at||null)===x.prior_end,'stale_request');
+ }else need(x.kind==='checkin'?!b.checked_in_at:x.kind==='checkout'&&!b.checked_out_at,'stale_request');
+ const start=proposed(x,'checkin')?x.start:b.checked_in_at,end=proposed(x,'checkout')?x.end:b.checked_out_at;
+ if(proposed(x,'checkin'))need(start,'invalid_time');
+ if(proposed(x,'checkout'))need(end,'invalid_time');
+ validateAttendanceTimes(start,end,now);
+ x.before=structuredClone(b);
+ const i=find(d.instruments,b.instrument_id);
+ if(proposed(x,'checkin'))b.checked_in_at=start;
+ if(proposed(x,'checkout')){
+  const condition=i.checkout_statuses.find(o=>o.id===x.instrument_status),mode=i.modes.find(o=>o.id===x.usage_mode);
+  need(condition&&mode,'checkout_required');
+  Object.assign(b,{checked_out_at:end,instrument_status:{...condition},usage_mode:{...mode},notes:x.reason});
+  if(condition.blocks_booking)i.status='maintenance';
+ }
+ b.attendance_corrected=true;
+ if(start&&end){
+  if(b.status==='no_show'){
+   const member=find(d.users,b.user_id);member.strikes=Math.max(0,member.strikes-1);
+   if(member.strikes<=3&&member.suspension_reason==='no_show')member.suspended_until=null;
+   b.penalty_amount=0;
+  }
+  b.status='completed';
+ }else if(start&&b.status==='booked'&&now<Date.parse(b.end)){
+  // Only a real, still-authorized live session can start occupying the instrument.
+  // A historical correction must never block another booking.
+  const member=find(d.users,b.user_id),operator=find(d.users,b.operator_id||b.user_id);
+  need(i.status==='available','instrument_unavailable');
+  need(enabled(member,now)&&!member.blacklisted_at&&enabled(operator,now)&&!operator.blacklisted_at,'inactive');
+  need(!d.bookings.some(o=>o.id!==b.id&&o.instrument_id===b.instrument_id&&o.status==='checked_in'),'previous_session_running');
+  const cert=d.certifications.find(c=>c.user_id===b.user_id&&c.instrument_id===i.id);
+  need(certificationValid(cert,b.start,Date.parse(b.end)-1),'certification_expired');
+  if(b.booking_method)need(b.booking_method===(cert.level==='assisted'?'assisted':'self'),'booking_qualification_changed');
+  if(b.booking_method==='assisted')need(b.operator_id,'operator_required');
+  if(b.operator_id)need(qualifiedOperator(d,operator,b.instrument_id,b.start,b.end,now),'operator_unqualified');
+  validatePlanningSlot(d,member,b.start,b.end,now,b.id,b.instrument_id,{skipApproval:true});
+  reserveRequiredAccessories(d,b);
+  b.status='checked_in';
+ }
+}
+export function closeAttendanceRequests(d,booking,kind,stamp){
+ for(const x of d.attendance_requests||[]){
+  if(x.booking_id===booking.id&&x.status==='pending'&&(!x.kind||x.kind===kind||x.kind==='both'))
+   Object.assign(x,{status:'cancelled',closed_at:stamp,closure_reason:kind+'_recorded'});
+ }
 }
 export function applyWorkflow(d,u,action,a,now,listedForBox){
  const stamp=new Date(now).toISOString(),id=()=>crypto.randomUUID();
@@ -116,11 +211,21 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
   const b=find(d.bookings,a.id),operator=find(d.users,a.operator_id);need(owns(u,b.lab_id),'forbidden');need(b.booking_method==='assisted'&&['pending','booked'].includes(b.status));need(qualifiedOperator(d,operator,b.instrument_id,b.start,b.end,now),'operator_unqualified');b.operator_id=operator.id;return b;
  }
  case 'request_attendance':{
-  const b=find(d.bookings,a.id);need(b.user_id===u.id||b.operator_id===u.id,'forbidden');need(Date.parse(b.start)<=now,'invalid_time');need(['booked','checked_in','no_show','completed','released'].includes(b.status));need(!d.attendance_requests.some(x=>x.booking_id===b.id&&x.status==='pending'),'duplicate_request');const start=+new Date(a.start),end=+new Date(a.end);need(Number.isFinite(start)&&Number.isFinite(end)&&end>start&&end<=now&&end-start<=24*3600000,'invalid_time');need(clean(a.reason),'reason_required');const i=find(d.instruments,b.instrument_id);need(i.checkout_statuses.some(x=>x.id===a.instrument_status)&&i.modes.some(x=>x.id===a.usage_mode),'checkout_required');const x={id:id(),booking_id:b.id,instrument_id:b.instrument_id,user_id:b.user_id,operator_id:b.operator_id||null,requested_by:u.id,lab_id:b.lab_id,start:new Date(start).toISOString(),end:new Date(end).toISOString(),instrument_status:a.instrument_status,usage_mode:a.usage_mode,reason:clean(a.reason),status:'pending',created_at:stamp};d.attendance_requests.push(x);return x;
+  const b=find(d.bookings,a.id);
+  need(b.user_id===u.id||b.operator_id===u.id,'forbidden');
+  need(Date.parse(b.start)<=now,'invalid_time');need(correctable(b),'stale_request');need(clean(a.reason),'reason_required');
+  const fields=attendanceInput(d,b,a,now);
+  const x={id:id(),booking_id:b.id,booking_start:b.start,instrument_id:b.instrument_id,user_id:b.user_id,operator_id:b.operator_id||null,
+   requested_by:u.id,lab_id:b.lab_id,...fields,reason:clean(a.reason),status:'pending',created_at:stamp};
+  d.attendance_requests.push(x);return x;
  }
  case 'approve_attendance':case 'reject_attendance':{
-  const x=find(d.attendance_requests,a.id),b=find(d.bookings,x.booking_id);need(owns(u,x.lab_id)&&u.id!==x.user_id&&u.id!==x.requested_by,'forbidden');need(x.status==='pending','stale_request');need(clean(a.reason),'reason_required');x.review_reason=clean(a.reason);x.reviewed_by=u.id;x.reviewed_at=stamp;x.status=action==='approve_attendance'?'approved':'rejected';
-  if(x.status==='approved'){need(['booked','checked_in','no_show','completed','released'].includes(b.status),'stale_request');x.before=structuredClone(b);const i=find(d.instruments,b.instrument_id),condition=i.checkout_statuses.find(o=>o.id===x.instrument_status),mode=i.modes.find(o=>o.id===x.usage_mode);need(condition&&mode,'checkout_required');if(b.status==='no_show'){const member=find(d.users,b.user_id);member.strikes=Math.max(0,member.strikes-1);if(member.strikes<=3&&member.suspension_reason==='no_show')member.suspended_until=null;b.penalty_amount=0;}Object.assign(b,{status:'completed',checked_in_at:x.start,checked_out_at:x.end,attendance_corrected:true,instrument_status:{...condition},usage_mode:{...mode},notes:x.reason});if(condition.blocks_booking)i.status='maintenance';}return x;
+  const x=find(d.attendance_requests,a.id),b=find(d.bookings,x.booking_id);
+  need(owns(u,x.lab_id)&&![x.user_id,x.requested_by,x.operator_id,b.operator_id].includes(u.id),'forbidden');
+  need(x.status==='pending','stale_request');need(clean(a.reason),'reason_required');
+  x.review_reason=clean(a.reason);x.reviewed_by=u.id;x.reviewed_at=stamp;x.status=action==='approve_attendance'?'approved':'rejected';
+  if(x.status==='approved')approveAttendance(d,b,x,now);
+  return x;
  }
  case 'notification_rules':{
   need(u.role==='system_admin','forbidden');const r={};for(const k of ['checkin_before','checkin_close','checkin_reminder','checkout_reminder','escalation']){need(Number.isInteger(a[k])&&a[k]>=0&&a[k]<=1440);r[k]=a[k];}need(r.checkin_reminder<r.checkin_close&&r.escalation>r.checkout_reminder);d.notification_rules=r;return {id:'notifications',...r};

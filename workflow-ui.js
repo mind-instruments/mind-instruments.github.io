@@ -24,7 +24,38 @@ export function createWorkflowUI(context){
   if(retired.length)body+=`<details class="panel"><summary>${t('歷史格位','Position history')} (${retired.length})</summary>${retired.map(p=>`<p>${esc(p.slot)} · ${esc(p.serial)} · ${t('已退庫','Retired')}</p>`).join('')}</details>`;
   return body;
  }
- function attendancePanel(){const c=get(),{d,t,panel,button,esc,fmt,management,username}=c;const req=(d.attendance_requests||[]).filter(x=>management()||x.user_id===c.me().id||x.operator_id===c.me().id);if(!req.length)return '';return panel(t('出勤補登','Attendance corrections'),req.map(x=>`<article class="reservation"><strong>${esc(username(x.user_id))} · ${fmt(x.start)} – ${fmt(x.end)}</strong><p>${t('原預約','Original booking')}: ${esc(bookingReviewLabel(d,x.booking_id,fmt,t))}</p><p>${esc(x.reason)}</p><small>${c.label(x.status)}${x.review_reason?' · '+esc(x.review_reason):''}</small>${management()&&x.status==='pending'&&x.user_id!==c.me().id&&x.requested_by!==c.me().id?`<div class="card-actions">${button(t('核准補登','Approve correction'),'attendance-approve',x.id)}${button(t('退回','Decline'),'attendance-reject',x.id)}</div>`:''}</article>`).join(''));}
+ function sideName(kind,t){
+  return kind==='checkin'?t('補簽到','Correct check-in'):kind==='checkout'?t('補簽退','Correct check-out'):t('出勤補登','Correct attendance');
+ }
+ function attendanceButtons(b){
+  const {d,t,button}=get();
+  const pending=(d.attendance_requests||[]).filter(x=>x.booking_id===b.id&&x.status==='pending');
+  const sides=b.checked_in_at&&b.checked_out_at?['both']:[...(!b.checked_in_at?['checkin']:[]),...(!b.checked_out_at?['checkout']:[])];
+  return sides.map(kind=>{
+   const title=sideName(kind,t);
+   if(pending.some(x=>!x.kind||x.kind==='both'||kind==='both'||x.kind===kind))
+    return '<small>'+title+' · '+t('待審核','Pending review')+'</small>';
+   return button(title,'attendance-'+(kind==='both'?'request':kind),b.id);
+  }).join('');
+ }
+ function attendanceTime(x,c){
+  if(x.kind==='checkin')return sideName(x.kind,c.t)+' · '+c.fmt(x.start);
+  if(x.kind==='checkout')return sideName(x.kind,c.t)+' · '+c.fmt(x.end);
+  return c.fmt(x.start)+' – '+c.fmt(x.end);
+ }
+ function attendancePanel(){
+  const c=get(),{d,t,panel,button,esc,fmt,management,username}=c,viewer=c.me().id;
+  const req=(d.attendance_requests||[]).filter(x=>management()||x.user_id===viewer||x.operator_id===viewer);
+  if(!req.length)return '';
+  return panel(t('出勤補登','Attendance corrections'),req.map(x=>{
+   const b=d.bookings.find(b=>b.id===x.booking_id),canReview=management()&&x.status==='pending'&&![x.user_id,x.requested_by,x.operator_id,b?.operator_id].includes(viewer);
+   const closed=x.closure_reason==='checkin_recorded'?t('已完成現場簽到','Checked in on site'):x.closure_reason==='checkout_recorded'?t('已完成現場簽退','Checked out on site'):'';
+   return '<article class="reservation"><strong>'+esc(username(x.user_id))+' · '+attendanceTime(x,c)+'</strong><p>'+
+    t('原預約','Original booking')+': '+esc(bookingReviewLabel(d,x.booking_id,fmt,t))+'</p><p>'+esc(x.reason)+'</p><small>'+
+    c.label(x.status)+(x.review_reason||closed?' · '+esc(x.review_reason||closed):'')+'</small>'+
+    (canReview?'<div class="card-actions">'+button(t('核准補登','Approve correction'),'attendance-approve',x.id)+button(t('退回','Decline'),'attendance-reject',x.id)+'</div>':'')+'</article>';
+  }).join(''));
+ }
  function notifications(){const c=get(),{d,t,panel,button,esc,fmt}=c;return panel(t('出勤提醒','Attendance reminders'),`<p>${d.mailMode==='smtp'?t('郵件服務已設定','Mail service configured'):t('郵件尚未啟用；提醒會保留在此處。','Email is not enabled; reminders are retained here.')}</p>${c.system(c.me())?button(t('提醒規則','Reminder rules'),'reminder-rules'):''}<div class="history-list">${(d.mail_jobs||[]).slice(-30).reverse().map(j=>`<div class="history-row">${fmt(j.created_at)} · ${esc(j.subject||j.kind)} · ${esc(({not_configured:t('待設定寄件','Awaiting mail setup'),pending:t('待寄送','Queued'),accepted:t('寄件服務已接受','Accepted by mail server'),failed:t('等待重試','Retry pending'),permanent_failure:t('寄件失敗','Failed'),unknown:t('結果待查','Outcome unknown'),cancelled:t('已取消','Cancelled'),sending:t('寄送中','Sending')})[j.status]||j.status)}</div>`).join('')}</div>`);}
  async function action(action,id){const c=get(),{d,state,t,esc,field,modal,run,options,api,me,system,button}=c;const sheet=()=>d.probe_tables.find(x=>x.id===id);
   if(action==='probe-models'){
@@ -70,8 +101,36 @@ export function createWorkflowUI(context){
   if(action==='sheet-base-grants'){const s=sheet();modal(t('原有格位授權','Box access'),d.users.filter(u=>u.lab_id===s.lab_id).map(u=>`<label class="check-row"><input type="checkbox" name="members" value="${esc(u.id)}" ${s.default_grants.includes(u.id)?'checked':''}>${esc(u.name)}</label>`).join('')+`<p>${t('套用至盒內現有耗材及之後的到貨；個別格位仍可另外調整。','Applies to current items and future receipts; individual exceptions can be edited per position.')}</p>`,f=>run('table_permissions',{id,revision:s.revision,user_ids:f.getAll('members')}));return true;}
   if(action==='receive-sheet'){const s=sheet();modal(t('登記到貨','Receive delivery'),field(t('數量','Quantity'),`<input name="quantity" type="number" min="1" max="${s.ordered_quantity-s.received_quantity}" required>`)+field(t('單價','Unit price'),'<input name="price" type="number" min="0" step="0.01" required>'),f=>run('receive_probe_table',{id,revision:s.revision,quantity:Number(f.get('quantity')),price:Number(f.get('price'))}));return true;}
   if(action==='slot-history'){const s=d.probe_tables.find(x=>x.id===state.probeTable);modal(t('位置歷史','Position history'),`<p>${esc(s.name)} · ${esc(id)}</p>`+d.probes.filter(p=>p.table_id===s.id&&p.slot===id).map(p=>`<p>${esc(p.serial)} · ${c.label(p.status)}</p>`).join('')+(c.management()&&c.labAccess(me(),s.lab_id)?button(t('補入新耗材','Add replacement'),'add-probe',id):''));return true;}
-  if(action==='attendance-request'){const b=d.bookings.find(x=>x.id===id),i=d.instruments.find(x=>x.id===b.instrument_id),local=x=>new Date(+new Date(x)+8*3600000).toISOString().slice(0,16);modal(t('申請出勤補登','Request attendance correction'),field(t('實際開始','Actual start'),`<input name="start" type="datetime-local" value="${local(b.checked_in_at||b.start)}" required>`)+field(t('實際結束','Actual end'),`<input name="end" type="datetime-local" value="${local(Math.min(Date.now(),+new Date(b.end)))}" required>`)+field(t('儀器狀態','Instrument condition'),`<select name="instrument_status">${options(i.checkout_statuses.map(x=>[x.id,c.optionName(x)]),'normal')}</select>`)+field(t('使用模式','Usage mode'),`<select name="usage_mode">${options(i.modes.map(x=>[x.id,c.optionName(x)]),'self')}</select>`)+field(t('補登原因／使用說明','Correction reason / usage notes'),'<textarea name="reason" required maxlength="2000"></textarea>'),f=>run('request_attendance',{id,...Object.fromEntries(f),start:f.get('start')+':00+08:00',end:f.get('end')+':00+08:00'}));return true;}
-  if(action==='attendance-approve'||action==='attendance-reject'){const request=d.attendance_requests.find(x=>x.id===id);modal(t('審核補登','Review correction'),`<p>${esc(c.username(request.user_id))} · ${esc(bookingReviewLabel(d,request.booking_id,c.fmt,t))}</p><p>${c.fmt(request.start)} – ${c.fmt(request.end)}</p>`+field(t('處理說明','Review reason'),'<textarea name="reason" required></textarea>'),f=>run(action==='attendance-approve'?'approve_attendance':'reject_attendance',{id,reason:f.get('reason')}));return true;}
+  if(['attendance-request','attendance-checkin','attendance-checkout'].includes(action)){
+   const b=d.bookings.find(x=>x.id===id),i=d.instruments.find(x=>x.id===b.instrument_id);
+   const kind=action==='attendance-request'?'both':action.slice('attendance-'.length),local=x=>new Date(+new Date(x)+8*3600000).toISOString().slice(0,16);
+   const now=Date.now(),start=b.checked_in_at||b.start,end=b.checked_out_at||Math.min(now,+new Date(b.end));
+   const timeInput=(name,value)=>'<input name="'+name+'" type="datetime-local" max="'+local(now)+'" value="'+local(value)+'" required>';
+   const existing=kind==='checkin'&&b.checked_out_at?t('已簽退','Checked out')+' · '+c.fmt(b.checked_out_at):
+    kind==='checkout'&&b.checked_in_at?t('已簽到','Checked in')+' · '+c.fmt(b.checked_in_at):'';
+   const body='<p>'+esc(bookingReviewLabel(d,id,c.fmt,t))+' · '+t('台北時間','Taipei time')+'</p>'+
+    (existing?'<p class="note">'+existing+'</p>':'')+
+    (kind!=='checkout'?field(t('實際到場時間','Actual arrival'),timeInput('start',start)):'')+
+    (kind!=='checkin'?field(t('實際離場時間','Actual departure'),timeInput('end',end))+
+      field(t('儀器狀態','Instrument condition'),'<select name="instrument_status" required>'+options(i.checkout_statuses.map(x=>[x.id,c.optionName(x)]),b.instrument_status?.id||'normal')+'</select>')+
+      field(t('使用模式','Usage mode'),'<select name="usage_mode" required>'+options(i.modes.map(x=>[x.id,c.optionName(x)]),b.usage_mode?.id||'self')+'</select>'):'')+
+    field(t('補登原因／使用說明','Correction reason / usage notes'),'<textarea name="reason" required maxlength="2000"></textarea>');
+   modal(sideName(kind,t),body,f=>{
+    const args={id,kind,...Object.fromEntries(f)};
+    for(const key of ['start','end'])if(args[key])args[key]+=':00+08:00';
+    return run('request_attendance',args);
+   });return true;
+  }
+  if(action==='attendance-approve'||action==='attendance-reject'){
+   const request=d.attendance_requests.find(x=>x.id===id),b=d.bookings.find(x=>x.id===request.booking_id);
+   const opposite=request.kind==='checkin'&&b?.checked_out_at?t('已簽退','Checked out')+' · '+c.fmt(b.checked_out_at):
+    request.kind==='checkout'&&b?.checked_in_at?t('已簽到','Checked in')+' · '+c.fmt(b.checked_in_at):'';
+   modal(t('審核補登','Review correction'),'<p>'+esc(c.username(request.user_id))+' · '+esc(bookingReviewLabel(d,request.booking_id,c.fmt,t))+'</p><p>'+
+    attendanceTime(request,c)+'</p>'+(opposite?'<p class="note">'+opposite+'</p>':'')+'<p>'+esc(request.reason)+'</p>'+
+    field(t('處理說明','Review reason'),'<textarea name="reason" required></textarea>'),
+    f=>run(action==='attendance-approve'?'approve_attendance':'reject_attendance',{id,reason:f.get('reason')}));
+   return true;
+  }
   if(action==='operator'){const b=d.bookings.find(x=>x.id===id),operators=eligibleOperators(d,b);modal(t('指定操作員','Assign operator'),operators.length?field(t('操作員','Operator'),`<select name="operator_id">${options(operators.map(u=>[u.id,u.name]),b.operator_id)}</select>`):`<p>${t('目前沒有符合此預約資格與效期的操作員。請先確認帳號狀態及儀器認證。','No operator is qualified for this booking period. Check account status and instrument certification.')}</p>`,operators.length?f=>run('assign_operator',{id,operator_id:f.get('operator_id')}):undefined);return true;}
   if(action==='reminder-rules'){const names={checkin_before:['開放簽到：開始前幾分鐘','Check-in opens (minutes before)'],checkin_close:['簽到截止：開始後幾分鐘','Check-in closes (minutes after)'],checkin_reminder:['未簽到提醒：開始後幾分鐘','Missing check-in reminder (minutes after)'],checkout_reminder:['未簽退提醒：結束後幾分鐘','Missing check-out reminder (minutes after)'],escalation:['通知管理者：結束後幾分鐘','Escalation (minutes after end)']};modal(t('出勤提醒規則','Attendance rules'),Object.entries(names).map(([k,v])=>field(t(...v),`<input name="${k}" type="number" min="0" max="1440" value="${d.notification_rules[k]}" required>`)).join(''),f=>run('notification_rules',Object.fromEntries([...f].map(([k,v])=>[k,Number(v)]))));return true;}
   if(action==='stock-adjust'){const p=d.probes.find(x=>x.id===id);modal(t('盤點與調撥','Inventory adjustment'),field(t('類型','Type'),`<select name="kind">${options([['lost',t('遺失','Lost')],['transfer',t('移動／調撥','Move / transfer')]],'lost')}</select>`)+field(t('移入針盒','Destination box'),`<select name="table_id">${options(d.probe_tables.filter(s=>s.model===p.model&&s.instrument_id===p.instrument_id).map(s=>[s.id,s.name]),p.table_id)}</select>`)+field(t('目的格位','Destination position'),`<input name="slot" value="${esc(p.slot)}">`)+field(t('原因','Reason'),'<textarea name="reason" required></textarea>'),f=>run('stock_adjustment',{id,...Object.fromEntries(f)}));return true;}
@@ -79,5 +138,5 @@ export function createWorkflowUI(context){
   if(action==='forgot-password'){modal(t('重設密碼','Reset password'),field(t('帳號信箱','Account email'),'<input name="email" type="email" required>'),async f=>{await api.request('forgot-password',{email:f.get('email')});c.toast(t('若帳號存在，將透過已設定的郵件服務傳送重設連結。','If the account exists, the configured mail service will send a reset link.'));});return true;}
   return false;
  }
- return {sheetView,attendancePanel,notifications,action};
+ return {sheetView,attendanceButtons,attendancePanel,notifications,action};
 }

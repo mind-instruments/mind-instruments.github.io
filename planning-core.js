@@ -1,3 +1,4 @@
+import {savedMinutes} from './attendance.js';
 import {validDay as calendarDay,validTimestamp} from './dates.js';
 export const HOUR=3600000,DAY=24*HOUR;
 export const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);};
@@ -36,11 +37,47 @@ export function qualifiedOperator(d,u,id,start,end,now=Date.now()){
  return enabled(u,now)&&!u.blacklisted_at&&operatorAuthorized(cert)&&certificationValid(cert,start,time(end)-1);
 }
 export function eligibleOperators(d,b,now=Date.now()){return d.users.filter(u=>qualifiedOperator(d,u,b.instrument_id,b.start,b.end,now));}
-export function canApprove(d,u,b,now=Date.now()){if(b.user_id===u.id&&!['system_admin','lab_manager'].includes(u.role))return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));}
+// An instrument's settings and its certification assignment are separate.
+// Selection never grants instrument management or bypasses the live role check.
+export function reviewEligible(u,instrument,now=Date.now()){
+ return !!instrument&&enabled(u,now)&&!u.blacklisted_at&&(
+  u.role==='system_admin'||assignedCertifier(u,instrument.id)||
+  u.role==='lab_manager'&&instrument.manager_ids?.includes(u.id));
+}
+export function reviewCandidates(d,editor,managed,now=Date.now()){
+ const all=editor.role==='system_admin';
+ return d.users.flatMap(u=>{
+  if(!enabled(u,now)||u.blacklisted_at||!['system_admin','lab_manager','instrument_manager'].includes(u.role))return [];
+  const ids=managed.filter(i=>reviewEligible(u,i,now)).map(i=>i.id);
+  // System administrators can assign an additional lab manager in the same form.
+  if(!ids.length&&!(all&&u.role==='lab_manager'))return [];
+  return [{id:u.id,name:u.name,role:u.role,managed_instrument_ids:ids}];
+ }).sort((a,b)=>Number(b.role==='instrument_manager')-Number(a.role==='instrument_manager'));
+}
+const bookingInstrument=(d,b)=>d.instruments?.find(i=>i.id===b.instrument_id);
+export function canApprove(d,u,b,now=Date.now()){
+ const instrument=bookingInstrument(d,b);
+ if(instrument?.review_required){
+  return u.id!==b.user_id&&!!instrument.reviewer_ids?.includes(u.id)&&reviewEligible(u,instrument,now);
+ }
+ if(b.user_id===u.id&&!['system_admin','lab_manager'].includes(u.role))return false;return managesLab(u,b.lab_id)||d.approval_delegations?.some(x=>x.status==='active'&&x.user_id===u.id&&x.lab_id===u.lab_id&&x.lab_id===b.lab_id&&time(x.expires_at)>now&&enabled(d.users.find(a=>a.id===x.created_by),now)&&managesLab(d.users.find(a=>a.id===x.created_by),x.lab_id));
+}
+// A selected reviewer needs booking details, never the applicant's billing data.
+export function reviewRow(d,u,b){
+ if(managesLab(u,b.lab_id)||!bookingInstrument(d,b)?.review_required)return b;
+ const {id,user_id,lab_id,instrument_id,instrument_name,start,end,purpose,booking_method,status,approval_deadline,operator_id,pld_week,pld_slot,checkin_minutes,checkout_minutes}=b;
+ return {id,user_id,lab_id,instrument_id,instrument_name,start,end,purpose,booking_method,status,approval_deadline,operator_id,pld_week,pld_slot,checkin_minutes,checkout_minutes};
+}
+export function requireBookingReviewers(d,b,now){
+ if(!bookingInstrument(d,b)?.review_required)return;
+ need(bookingReviewers(d,b,now).length,'reviewer_unavailable');
+ need(time(b.approval_deadline)>now,'approval_deadline');
+}
 // Prefer a named, still-authorized reviewer. Otherwise notify only the lab's
 // active reviewers and unexpired delegates, falling back to system admins.
 export function bookingReviewers(d,b,now){
  const eligible=d.users.filter(u=>u.id!==b.user_id&&enabled(u,now)&&!u.blacklisted_at&&canApprove(d,u,b,now));
+ if(bookingInstrument(d,b)?.review_required)return eligible;
  const assigned=eligible.find(u=>u.id===b.responsible_id);
  if(assigned)return [assigned];
  const local=eligible.filter(u=>u.role!=='system_admin'&&u.lab_id===b.lab_id);
@@ -49,7 +86,7 @@ export function bookingReviewers(d,b,now){
 export function notice(d,userId,kind,key,message,now,extra={}){if(d.notices.some(x=>x.key===key&&x.user_id===userId&&x.kind===kind))return;const u=d.users.find(x=>x.id===userId);if(!u)return;d.notices.push({id:uid(),user_id:userId,lab_id:u.lab_id,kind,key,message,created_at:new Date(now).toISOString(),...extra});}
 export function notifyManagers(d,lab,kind,key,message,now){for(const u of d.users.filter(u=>enabled(u,now)&&managesLab(u,lab)))notice(d,u.id,kind,key,message,now);}
 export function bufferWindow(d,b){const p=policyFor(d,b.instrument_id);return [new Date(time(b.start)-(b.before_minutes??p.before_minutes)*60000).toISOString(),new Date(time(b.end)+(b.after_minutes??p.after_minutes)*60000).toISOString()];}
-export function bookingExtras(d,u,a,now){const p=policyFor(d,a.instrument_id),project=a.project_id?find(d.projects,a.project_id):null;return {accessory_ids:[...new Set([...(p.required_accessory_ids||[]),...(a.accessory_ids||[])])],before_minutes:p.before_minutes,after_minutes:p.after_minutes,...(project?{project_id:project.id,project_code:project.code,project_name:project.name}:{}),...(a.acknowledge_conflicts?{conflict_acknowledged_at:new Date(now).toISOString()}:{}),approval_deadline:new Date(Math.min(time(a.start)-p.approval_lead_minutes*60000,p.approval_timeout_minutes?now+p.approval_timeout_minutes*60000:Infinity)).toISOString()};}
+export function bookingExtras(d,u,a,now){const p=policyFor(d,a.instrument_id),project=a.project_id?find(d.projects,a.project_id):null;return {...savedMinutes(d.instruments.find(i=>i.id===a.instrument_id)),accessory_ids:[...new Set([...(p.required_accessory_ids||[]),...(a.accessory_ids||[])])],before_minutes:p.before_minutes,after_minutes:p.after_minutes,...(project?{project_id:project.id,project_code:project.code,project_name:project.name}:{}),...(a.acknowledge_conflicts?{conflict_acknowledged_at:new Date(now).toISOString()}:{}),approval_deadline:new Date(Math.min(time(a.start)-p.approval_lead_minutes*60000,p.approval_timeout_minutes?now+p.approval_timeout_minutes*60000:Infinity)).toISOString()};}
 function exception(d,u,id,start,end,kind){return d.booking_exceptions.some(x=>x.user_id===u.id&&x.lab_id===u.lab_id&&x.instrument_id===id&&x.kind===kind&&time(x.start)<=time(start)&&time(x.end)>=time(end)&&x.status==='approved');}
 export function monthHours(start,end,peak=false,from=9,to=17){const result={};let s=time(start),endAt=time(end);while(s<endAt){const date=day(s),next=time(date+'T00:00:00+08:00')+DAY,e=Math.min(next,endAt),month=date.slice(0,7),a=peak?Math.max(s,time(date+'T'+String(from).padStart(2,'0')+':00:00+08:00')):s,b=peak?Math.min(e,time(date+'T00:00:00+08:00')+to*HOUR):e;result[month]=(result[month]||0)+Math.max(0,b-a)/HOUR;s=e;}return result;}
 export function quotaUsage(d,q,exclude){const total={};for(const b of d.bookings.filter(b=>b.id!==exclude&&quotaCounted(b)&&(!q.instrument_id||q.instrument_id===b.instrument_id)&&(q.scope==='lab'?b.lab_id===q.subject_id:b.user_id===q.subject_id&&b.lab_id===q.lab_id))){for(const [m,h]of Object.entries(monthHours(b.start,b.end,q.peak_only,q.peak_start,q.peak_end)))total[m]=(total[m]||0)+h;}return total;}
@@ -77,7 +114,7 @@ export function validatePlanningSlot(d,u,start,end,now,exclude,id,opts={}){
   const conflicts=personalConflicts(d,u,start,end,id,exclude,a.operator_id);if(conflicts.length&&p.person_conflict==='block'&&!exception(d,u,id,start,end,'personal_conflict'))need(false,'personal_conflict');
  }
  if(!opts.skipQuota)for(const q of d.quotas.filter(q=>q.status==='active'&&(!q.instrument_id||q.instrument_id===id)&&(q.scope==='lab'?q.subject_id===u.lab_id:q.subject_id===u.id&&q.lab_id===u.lab_id))){const usage=quotaUsage(d,q,exclude),extra=monthHours(start,end,q.peak_only,q.peak_start,q.peak_end);for(const [m,h]of Object.entries(extra))need((usage[m]||0)+h<=q.hours+1e-8||exception(d,u,id,start,end,'quota'),'quota_exceeded');}
- if(!current&&!['system_admin','lab_manager'].includes(u.role)&&!opts.skipApproval)need(time(start)-p.approval_lead_minutes*60000>now,'approval_deadline');
+ if(!current&&!opts.skipApproval&&(d.instruments?.find(i=>i.id===id)?.review_required||!['system_admin','lab_manager'].includes(u.role)))need(time(start)-p.approval_lead_minutes*60000>now,'approval_deadline');
 }
 export function assertAcknowledged(d,u,a){const p=policyFor(d,a.instrument_id);if(p.person_conflict==='warn'&&personalConflicts(d,u,a.start,a.end,a.instrument_id).length)need(a.acknowledge_conflicts,'personal_conflict_ack');}
 export function reserveRequiredAccessories(d,b){b.accessory_ids=[...new Set([...(b.accessory_ids||[]),...policyFor(d,b.instrument_id).required_accessory_ids])];}
@@ -97,6 +134,9 @@ export function afterPlanningMutation(before,d,action,u,now){
  for(const x of d.extensions.filter(x=>x.status==='pending')){const old=previous.get(x.booking_id),b=current.get(x.booking_id);if(old&&b&&old.status!==b.status&&['completed','cancelled','released','no_show','expired','rejected'].includes(b.status))x.status='cancelled';}
  for(const w of d.waitlist.filter(w=>w.status==='requested')){const b=d.bookings.find(b=>b.id===w.booking_id);if(b&&['booked','checked_in','completed'].includes(b.status))w.status='fulfilled';else if(!b||b.status!=='pending')w.status='closed';}
 
+ if(action==='approve_booking'){
+  for(const session of d.training_sessions)if(session.status==='pending'&&changedBookings.has(session.booking_id)&&current.get(session.booking_id)?.status==='booked')session.status='open';
+ }
  if(!['create_booking','cancel_booking','request_extension','approve_extension','reject_booking','no_show','maintenance_resolve','reschedule_booking','cancel_training','approve_attendance','planning_tick'].includes(action))return;
  const stamp=new Date(now).toISOString();
  for(const x of d.attendance_requests.filter(x=>x.status==='pending'))if(d.bookings.some(b=>b.id===x.booking_id&&b.status==='cancelled'))Object.assign(x,{status:'cancelled',closed_at:stamp,closure_reason:'booking_cancelled'});
@@ -121,5 +161,5 @@ export function planningSnapshot(d,u,now=Date.now()){
   return q.scope==='user'&&q.lab_id===u.lab_id&&people.get(q.subject_id)?.lab_id===u.lab_id&&
    (q.subject_id===u.id||enabled(u,now)&&managesLab(u,u.lab_id));
  });
- return {booking_policies:d.booking_policies,accessories:d.accessories,date_exceptions:d.date_exceptions,maintenance_windows:d.maintenance_windows.map(w=>staff(w)?w:({id:w.id,instrument_id:w.instrument_id,start:w.start,end:w.end,status:w.status,reason:w.reason})),booking_series:d.booking_series.filter(own),waitlist,waitlist_holds:d.waitlist.filter(w=>['offered','requested'].includes(w.status)).map(w=>({instrument_id:w.instrument_id,start:w.start,end:w.end,user_id:w.user_id===u.id?u.id:null,status:w.status,expires_at:w.expires_at,hold_until:d.bookings.find(b=>b.id===w.booking_id&&b.status==='pending')?.approval_deadline})),quotas,quota_movements:d.quota_movements.filter(own),projects:d.projects.filter(p=>enabled(u,now)&&(u.role==='system_admin'||p.lab_id===u.lab_id)),booking_exceptions:d.booking_exceptions.filter(own),approval_delegations:d.approval_delegations.filter(own),delegated_bookings:d.bookings.filter(b=>b.status==='pending'&&delegated(b)),operator_requests:d.operator_requests.filter(x=>own(x)||x.to_id===u.id||staff(x)).map(r=>({...r,outdated:r.status==='pending'&&!operatorRequestCurrent(r,d.bookings.find(b=>b.id===r.booking_id),now)})),training_sessions:d.training_sessions.map(x=>staff(x)||enabled(u,now)&&x.instructor_id===u.id?x:{...x,attendees:x.attendees.filter(a=>a.user_id===u.id),enrolled_count:x.attendees.filter(a=>a.status!=='cancelled').length}),cost_disputes:d.cost_disputes.filter(own),cost_adjustments:d.cost_adjustments.filter(own),cost_rows:costRows(d,u),archives:d.archives.filter(x=>enabled(u,now)&&managesLab(u,x.lab_id)).map(({payload,...a})=>a),notices:d.notices.filter(x=>x.user_id===u.id).slice(-150)};
+ return {booking_policies:d.booking_policies,accessories:d.accessories,date_exceptions:d.date_exceptions,maintenance_windows:d.maintenance_windows.map(w=>staff(w)?w:({id:w.id,instrument_id:w.instrument_id,start:w.start,end:w.end,status:w.status,reason:w.reason})),booking_series:d.booking_series.filter(own),waitlist,waitlist_holds:d.waitlist.filter(w=>['offered','requested'].includes(w.status)).map(w=>({instrument_id:w.instrument_id,start:w.start,end:w.end,user_id:w.user_id===u.id?u.id:null,status:w.status,expires_at:w.expires_at,hold_until:d.bookings.find(b=>b.id===w.booking_id&&b.status==='pending')?.approval_deadline})),quotas,quota_movements:d.quota_movements.filter(own),projects:d.projects.filter(p=>enabled(u,now)&&(u.role==='system_admin'||p.lab_id===u.lab_id)),booking_exceptions:d.booking_exceptions.filter(own),approval_delegations:d.approval_delegations.filter(own),delegated_bookings:d.bookings.filter(b=>b.status==='pending'&&delegated(b)).map(b=>reviewRow(d,u,b)),operator_requests:d.operator_requests.filter(x=>own(x)||x.to_id===u.id||staff(x)).map(r=>({...r,outdated:r.status==='pending'&&!operatorRequestCurrent(r,d.bookings.find(b=>b.id===r.booking_id),now)})),training_sessions:d.training_sessions.filter(s=>s.status!=='pending'||staff(s)||s.instructor_id===u.id).map(x=>staff(x)||enabled(u,now)&&x.instructor_id===u.id?x:{...x,attendees:x.attendees.filter(a=>a.user_id===u.id),enrolled_count:x.attendees.filter(a=>a.status!=='cancelled').length}),cost_disputes:d.cost_disputes.filter(own),cost_adjustments:d.cost_adjustments.filter(own),cost_rows:costRows(d,u),archives:d.archives.filter(x=>enabled(u,now)&&managesLab(u,x.lab_id)).map(({payload,...a})=>a),notices:d.notices.filter(x=>x.user_id===u.id&&(x.kind!=='approval_due'||d.bookings.some(b=>b.id===x.key&&b.status==='pending'&&delegated(b)))).slice(-150)};
 }

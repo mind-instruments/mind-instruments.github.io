@@ -1,4 +1,4 @@
-import {certificationValid,notice,validatePlanningSlot,bookingExtras} from './planning-core.js';
+import {certificationValid,notice,validatePlanningSlot,bookingExtras,requireBookingReviewers} from './planning-core.js';
 import {priced} from './pricing.js';
 import {currentBookingCertification,LEGACY_WEEKLY,instrumentAdmin,usesPreferences,instrumentFor} from './resources.js';
 
@@ -60,9 +60,17 @@ function weekView(d,u,instrumentId,now){
    held:w.wait.filter(x=>x.status==='offered').map(x=>x.slot),wait:w.wait.filter(x=>x.user_id===u.id)
   })};
 }
-function canSchedule(d,w,id,s,now){
+function canSchedule(d,w,id,s,now,exclude){
  if(!eligible(d,id,s,now,scope(w))||Date.parse(s.start)<=now)return false;
- try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,undefined,scope(w),{skipApproval:true});return !d.bookings.some(b=>b.instrument_id===scope(w)&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
+ try{validatePlanningSlot(d,d.users.find(u=>u.id===id),s.start,s.end,now,exclude,scope(w),{skipApproval:true});return !d.bookings.some(b=>b.id!==exclude&&b.instrument_id===scope(w)&&['pending','booked','checked_in'].includes(b.status)&&Date.parse(b.start)<Date.parse(s.end)&&Date.parse(b.end)>Date.parse(s.start));}catch{return false;}
+}
+// An allocated weekly slot keeps the weekly certification and quota checks.
+// It is not a direct hourly booking, even when the instrument mode changes.
+export function validateWeeklyApproval(d,b,now){
+ const w=d.pld_weeks?.find(w=>belongs(w,b.instrument_id)&&w.id===b.pld_week);
+ const s=w&&weekSlots(w.id).find(x=>x.key===b.pld_slot);
+ need(w?.phase==='published'&&s&&open(w,s)&&w.assignments[s.key]===b.user_id&&s.start===b.start&&s.end===b.end,'stale_request');
+ need(canSchedule(d,w,b.user_id,s,now,b.id),'pld_conflict');
 }
 // A renewal must not revive an invitation that lapsed before the next scheduler run.
 export function updateCertifiedOffers(previous,d,users,now,instrumentId){
@@ -117,7 +125,7 @@ export function reconcilePld(d,now,onlyInstrument){
   let changed=false;
   for(const s of weekSlots(w.id)){
    const key=s.key,owner=w.assignments[key];
-   const live=d.bookings.find(b=>b.instrument_id===scope(w)&&b.pld_week===w.id&&b.pld_slot===key&&['booked','checked_in','completed','no_show'].includes(b.status));
+   const live=d.bookings.find(b=>b.instrument_id===scope(w)&&b.pld_week===w.id&&b.pld_slot===key&&['pending','booked','checked_in','completed','no_show'].includes(b.status));
    if(live){if(owner!==live.user_id){w.assignments[key]=live.user_id;changed=true;}continue;}
    if(owner){delete w.assignments[key];changed=true;}
    const waiting=w.wait.filter(x=>x.slot===key&&['waiting','offered'].includes(x.status));
@@ -208,15 +216,26 @@ export function pldCommand(d,u,action,a,now,ctx){
  if(w.phase==='published'){
   const dirty=slots.filter(s=>published?before[s.key]!==w.assignments[s.key]:!!w.assignments[s.key]);
   for(const s of dirty){const old=published&&before[s.key];if(!old)continue;
-   const b=d.bookings.find(b=>b.instrument_id===instrumentId&&b.pld_week===id&&b.pld_slot===s.key&&b.status==='booked'&&b.user_id===old);
-   need(b,'stale_request');Object.assign(b,{status:'cancelled',cancelled_by:u.id,cancelled_at:stamp(now)});ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));
+   const b=d.bookings.find(b=>b.instrument_id===instrumentId&&b.pld_week===id&&b.pld_slot===s.key&&['booked','pending'].includes(b.status)&&b.user_id===old);
+   need(b,'stale_request');const synced=b.status==='booked';Object.assign(b,{status:'cancelled',cancelled_by:u.id,cancelled_at:stamp(now)});if(synced)ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));else b.calendar_status='not_required';
    notice(d,old,'pld_change',b.id+'cancel',instrument.name+' 原時段已釋出或調整：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
   }
+   const batches=new Map();
   for(const s of dirty){const owner=w.assignments[s.key];if(!owner)continue;
    need(canSchedule(d,w,owner,s,now),'pld_conflict');
    const user=d.users.find(x=>x.id===owner),pricing=priced(d,user,ctx.rulesFor(d,user,instrumentId).hourly_rate);
    const b={...bookingExtras(d,user,{...s,instrument_id:instrumentId},now),id:crypto.randomUUID(),pld_week:id,pld_slot:s.key,instrument_id:instrumentId,instrument_name:instrument.name,user_id:owner,lab_id:user.lab_id,booking_method:'self',qualification_at_booking:d.certifications.find(c=>c.instrument_id===instrumentId&&c.user_id===owner).level,start:s.start,end:s.end,status:'booked',purpose:instrument.name,approved_by:admin?u.id:w.published_by,responsible_id:admin?u.id:w.published_by,created_at:stamp(now),pricing,hourly_rate:pricing.amount};
-   d.bookings.push(b);ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));notice(d,owner,'pld_change',b.id,instrument.name+' 預約已確認：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
+   if(instrument.review_required){
+    requireBookingReviewers(d,b,now);
+    b.status='pending';b.calendar_status='awaiting_approval';
+    delete b.approved_by;delete b.responsible_id;
+    if(!batches.has(owner))batches.set(owner,b.id);
+    b.approval_batch=batches.get(owner);
+    d.bookings.push(b);
+   }else{
+    d.bookings.push(b);ctx.queueCalendar(d,b,ctx.calendarMode,stamp(now));
+    notice(d,owner,'pld_change',b.id,instrument.name+' 預約已確認：'+s.day+' '+['09–16','16–24','24–09'][s.part],now);
+   }
    for(const x of w.wait.filter(x=>x.slot===s.key&&x.status==='offered'))x.status=x.user_id===owner?'accepted':'waiting';
   }
   if(!published)w.published_by=u.id;

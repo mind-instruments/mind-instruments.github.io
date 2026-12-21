@@ -1,4 +1,4 @@
-import {upgradePlanning,certificationValid,enabled} from './planning-core.js';
+import {upgradePlanning,certificationValid,enabled,reviewEligible} from './planning-core.js';
 import {upgradeWorkflows} from './workflows.js';
 export const DEFAULT_INSTRUMENT='vero-afm';
 export const LEGACY_WEEKLY='pld';
@@ -42,6 +42,7 @@ export function openingStage(d,user,id=DEFAULT_INSTRUMENT){
 }
 export function instrumentView(i,user,admin){
  const result={...i,authorized_user_ids:admin?i.authorized_user_ids:i.authorized_user_ids.filter(id=>id===user.id)};
+ if(!admin)delete result.reviewer_ids;
  if(i.opening_policy&&!admin){
   const p=i.opening_policy;
   result.opening_policy={stages:p.stages,lab_ids:p.lab_ids.filter(id=>id===user.lab_id),user_ids:p.user_ids.filter(id=>id===user.id)};
@@ -90,6 +91,10 @@ export function bookingEpoch(d,action,a={}){
 export function stampBooking(d,action,args){
  if(!d||args?.booking_epoch!==undefined)return args;
  const epoch=bookingEpoch(d,action,args);
+ if(epoch!==undefined&&['create_booking','create_bookings','create_series','import_bookings','accept_waitlist','pld_claim','pld_preferences'].includes(action)){
+  const id=action==='accept_waitlist'?d.waitlist?.find(w=>w.id===args.id)?.instrument_id:args.instrument_id;
+  return {...args,booking_epoch:epoch,attendance_revision:instrumentFor(d,id)?.mode_revision??0};
+ }
  return epoch===undefined?args:{...args,booking_epoch:epoch};
 }
 export const certificationFor=(d,userId,instrumentId=DEFAULT_INSTRUMENT)=>d.certifications?.find(c=>c.user_id===userId&&c.instrument_id===instrumentId);
@@ -109,7 +114,7 @@ export function selectableInstruments(d,user,management=false,now=Date.now()){
   return !!currentBookingCertification(d,user.id,instrument.id,now);
  });
 }
-export function configureInstrument(d,u,a,existing){
+export function configureInstrument(d,u,a,existing,now=Date.now()){
  const need=(ok,code='invalid_input')=>{if(!ok)throw Error(code);},trim=x=>String(x??'').trim();
  need(existing?instrumentAdmin(u,existing):u.role==='system_admin','forbidden');
  need(trim(a.name)&&trim(a.name).length<=100&&['available','maintenance','inactive'].includes(a.status));
@@ -149,6 +154,24 @@ export function configureInstrument(d,u,a,existing){
  need(new Set(modes.map(x=>x.id)).size===modes.length&&new Set(statuses.map(x=>x.id)).size===statuses.length,'checkout_options');
  const ids=u.role==='system_admin'?(Array.isArray(a.authorized_user_ids)?[...new Set(a.authorized_user_ids)]:[]):existing.authorized_user_ids;need(ids.every(id=>d.users.some(u=>u.id===id)));need(['approved','trained'].includes(a.access));
  const managerIds=u.role==='system_admin'?[...new Set(a.manager_ids||[])]:existing.manager_ids;need(managerIds.every(id=>d.users.some(u=>u.id===id&&['system_admin','lab_manager'].includes(u.role))));
+ if(a.review_required!==undefined||a.reviewer_ids!==undefined){
+  if(existing)need(a.mode_revision===existing.mode_revision,'stale_request');
+  const enabled=a.review_required===undefined?existing?.review_required??false:a.review_required;
+  need(typeof enabled==='boolean','invalid_reviewers');
+  const list=a.reviewer_ids===undefined?existing?.reviewer_ids||[]:a.reviewer_ids;
+  need(Array.isArray(list),'invalid_reviewers');
+  if(enabled){
+   const instrument={id:existing?.id,manager_ids:managerIds};
+   need(list.length>0&&list.length<=d.users.length&&new Set(list).size===list.length&&
+    list.every(id=>reviewEligible(d.users.find(x=>x.id===id),instrument,now)),'invalid_reviewers');
+  }
+  settings.review_required=enabled;
+  settings.reviewer_ids=enabled?[...list]:[];
+ }else if(existing?.review_required){
+  // Partial edits may not remove the only qualifying reviewer.
+  const instrument={...existing,manager_ids:managerIds};
+  need(existing.reviewer_ids.some(id=>reviewEligible(d.users.find(x=>x.id===id),instrument,now)),'invalid_reviewers');
+ }
  let rules=null;if(a.rules){const r=a.rules;need(Number.isInteger(r.start_hour)&&Number.isInteger(r.end_hour)&&r.start_hour>=0&&r.end_hour<=24&&r.start_hour<r.end_hour&&Number.isInteger(r.max_hours)&&r.max_hours>=1&&r.max_hours<=24&&['all','advanced','closed'].includes(r.weekend)&&['all','advanced','closed'].includes(r.evening)&&['system_admin','lab_manager'].includes(r.extension_role),'invalid_rules');need(r.hourly_rate==null||Number.isFinite(r.hourly_rate)&&r.hourly_rate>=0,'invalid_price');rules={start_hour:r.start_hour,end_hour:r.end_hour,max_hours:r.max_hours,weekend:r.weekend,evening:r.evening,extension_role:r.extension_role,hourly_rate:r.hourly_rate??null};}
  return {...settings,id:existing?.id||crypto.randomUUID(),name:trim(a.name),location:trim(a.location).slice(0,200),status:a.status,access:u.role==='system_admin'?a.access:existing.access,authorized_user_ids:ids,manager_ids:managerIds,rules,modes,checkout_statuses:statuses};
 }
