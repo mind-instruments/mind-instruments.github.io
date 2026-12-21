@@ -197,7 +197,7 @@ async function run(action,args){
 }
 function modal(title,body,onSubmit){const dialog=$('#dialog');
  if(!dialog.open){dialogView=d;dialog.onclose=()=>{if(!dialog.open)dialogView=null;};}
- dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
+ dialog.classList.remove('wide-dialog');dialog.innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="dialog-close" aria-label="${t('關閉','Close')}" type="button">×</button></div>${onSubmit?'<form>':''}${body}<div class="form-error" role="alert"></div>${onSubmit?`<div class="form-foot"><button class="btn" type="submit">${t('確認送出','Confirm')}</button></div></form>`:''}`;dialog.querySelector('.dialog-close').onclick=()=>dialog.close();if(onSubmit)dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const btn=e.currentTarget.querySelector('[type=submit]');btn.disabled=true;dialog.querySelector('.form-error').replaceChildren();try{const outcome=await onSubmit(new FormData(e.currentTarget));if(outcome!==false){
  btn.textContent=t('正在更新…','Updating…');
  try{await refresh();}catch(failure){
   if(!['server_error','storage_unavailable'].includes(failure.message))throw failure;
@@ -211,7 +211,7 @@ function modal(title,body,onSubmit){const dialog=$('#dialog');
   show.onclick=()=>{dialog.close();$('#pending-operation [data-action="recover-pending"]')?.focus();};
   error.append(' ',show);
  }
- if(['booking_mode_changed','unit_changed','afm_not_open','overlap'].includes(e.message)){
+ if(['booking_mode_changed','unit_changed','afm_not_open','overlap','stale_request'].includes(e.message)){
   const reload=document.createElement('button');reload.type='button';reload.className='btn secondary small';
   reload.textContent=t('關閉並重新整理','Close and refresh');
   reload.onclick=async()=>{dialog.close();try{await refresh();}catch(err2){toast(err(err2));}};
