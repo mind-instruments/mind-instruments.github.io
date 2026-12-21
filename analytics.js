@@ -1,3 +1,4 @@
+import {probeCharges} from './probe-prices.js';
 import {labStatement} from './payables.js';
 import {bufferWindow,dateException,overlaps} from './planning-core.js';
 import {resourceId} from './resources.js';
@@ -50,7 +51,8 @@ export function analyze(data,actorId,filters={},now=Date.now()){
   if(b.id)seen.add(b.id);
   ownBookings.push(b);
  }
- const statement=labStatement(data,ownBookings,from,to,now,filters.payable==='1');
+ const charges=data.usages?.length?probeCharges(data,{lab,instrument:instrumentId,from,to,now}):[];
+ const statement=labStatement(data,ownBookings,from,to,now,filters.payable==='1',charges);
  if(filters.payable==='1')return {statement,scope:{admin,lab:lab||null,instrument:instrumentId||null}};
  const ownProbe=p=>!lab||p.lab_id===lab;
  const probes=data.probes.filter(p=>ids.has(resourceId(p))&&ownProbe(p)&&data.probe_tables?.find(t=>t.id===p.table_id)?.status!=='draft');

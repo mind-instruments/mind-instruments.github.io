@@ -5,7 +5,7 @@ import {validDay,validTimestamp} from './dates.js';
 const AFM='vero-afm',HOUR=3600000;
 const dateKey=v=>validDay(v)?v:new Date((typeof v==='number'?v:Date.parse(v))+8*HOUR).toISOString().slice(0,10);
 const preset=()=>({effective:'2000-01-01',method:'hour',unit:'小時',minimum:1,step:1,self_only:true,discount:0,uniform:false,
- rates:[{name:'清大',price:500},{name:'其他學界',price:750},{name:'業界',price:1500}],labs:{},users:{}});
+ rates:[{name:'清大',price:500},{name:'其他學界',price:750},{name:'業界',price:1500},{name:'免費',price:0}],labs:{},users:{}});
 const emptyRule=effective=>({effective,method:'none',unit:'小時',minimum:1,step:1,self_only:false,discount:0,uniform:true,rates:[{name:'統一',price:null}],labs:{},users:{}});
 export function billingRule(i,onDate=Date.now()){
  const day=dateKey(onDate);
@@ -15,6 +15,7 @@ export function billingRule(i,onDate=Date.now()){
 export function billingDraft(i,now=Date.now()){
  const day=dateKey(now),latest=i?.billing_versions?.at(-1);
  const draft=structuredClone(latest??billingRule(i,day)??emptyRule(day));
+ if(i?.id===AFM&&!draft.uniform&&!draft.rates.some(x=>x.name==='免費')&&draft.rates.length<100)draft.rates.push({name:'免費',price:0});
  if(draft.effective<day)draft.effective=day;
  return draft;
 }
@@ -56,12 +57,28 @@ export function saveBilling(d,a,i){
  if(a.billing===undefined)return {};
  if(i&&a.mode_revision!==i.mode_revision)throw Error('stale_request');
  const rule=cleanRule(d,i?.id,a.billing);
+ if(i?.id===AFM&&rule.method!=='none'){
+  need(!rule.uniform);
+  need(rule.rates.every(r=>r.name==='免費'?r.price===0:r.price!==0));
+ }
  // Retired labs remain valid references in archived versions only.
  if(d.labs.some(l=>l.deleted_at&&Object.hasOwn(rule.labs,l.id)))throw Error('lab_unavailable');
  const versions=(i?.billing_versions||[]).filter(r=>r.effective!==rule.effective);
  need(versions.length<256);
  versions.push(rule);versions.sort((a,b)=>a.effective.localeCompare(b.effective));
  return {billing_versions:versions,billing_revision:(i?.billing_revision||0)+1};
+}
+// This command cannot alter booking rules, probe discounts, or any other instrument.
+export function saveTariff(d,actor,args,stamp){
+ if(actor.role!=='system_admin')throw Error('forbidden');
+ const item=d.instruments.find(i=>i.id===args.instrument_id);
+ if(!item)throw Error('instrument_not_found');
+ if(!args.billing||args.billing_revision!==(item.billing_revision??0)||args.mode_revision!==item.mode_revision)throw Error('stale_request');
+ const changes=saveBilling(d,args,item);
+ Object.assign(item,changes);item.mode_revision++;
+ const result={id:item.id,billing_revision:item.billing_revision,effective:args.billing.effective};
+ d.audit.unshift({id:crypto.randomUUID(),action:'save_instrument_billing',entity_id:item.id,instrument_id:item.id,actor_id:actor.id,user_id:actor.id,lab_id:actor.lab_id,created_at:stamp,detail:{...result}});
+ return {data:d,result};
 }
 export function scopeBilling(i,u,admin=false,retiredLabs){
  if(!i.billing_versions)return;
@@ -82,16 +99,17 @@ function snapshotTerms(d,u,i,b){
  const labId=b.lab_id??u.lab_id;
  const lab=d.labs?.find(l=>l.id===labId);
  const method=b.booking_method??(d.certifications?.find(c=>c.user_id===u.id&&c.instrument_id===i?.id)?.level==='assisted'?'assisted':'self');
- const common={lab_name:lab?.name||'',user_name:u.name||''};
+ const common={lab_name:lab?.name||'',user_name:u.name||'',source:'未指定'};
  if(!rule||rule.method==='none'||rule.self_only&&method!=='self'){
   return {...emptyTerms,...common,reason:rule?.self_only&&method!=='self'?'代工費率待確認':'缺計費規則'};
  }
+ const source=rule.uniform?'統一單價':rule.users[u.id]?'個人例外':rule.labs[labId]?'實驗室預設':'未指定';
  const identity=rule.uniform?rule.rates[0].name:rule.users[u.id]||rule.labs[labId]||'';
  const rate=rule.rates.find(r=>r.name===identity)?.price??null;
  // Price net of the instrument discount, rounded once to cents per billing unit.
  const price=rate==null?null:Math.round(Math.round(rate*100)*(10000-Math.round(rule.discount*100))/10000)/100;
  const {method:kind,unit,minimum,step,discount,effective,self_only}=rule;
- return {...common,method:kind,unit,minimum,step,discount,effective,self_only,identity,base_price:rate,price,
+ return {...common,source,method:kind,unit,minimum,step,discount,effective,self_only,identity,base_price:rate,price,
   reason:!identity?'缺收費身分':rate===null?'缺費率':''};
 }
 const emptyTerms={method:'none',unit:'',identity:'',price:null,base_price:null,discount:0,minimum:1,step:1,self_only:false};
@@ -156,6 +174,7 @@ export function validateFees(d){
   if(b.billing_verified_end!==undefined)need(b.billing_verified_end===b.checked_out_at&&validTimestamp(b.billing_verified_end)&&b.attendance_corrected);
   const r=b.billing;if(r===undefined)continue;
   need(object(r)&&typeof r.reason==='string'&&typeof r.identity==='string'&&typeof r.user_name==='string'&&typeof r.lab_name==='string');
+  if(r.source!==undefined)need(['統一單價','個人例外','實驗室預設','未指定'].includes(r.source));
   if(r.method==='none'){need(r.price===null&&r.base_price===null&&r.reason);continue;}
   validateTerms(r,b.instrument_id);
   if(r.base_price===null)need(r.price===null&&r.reason);

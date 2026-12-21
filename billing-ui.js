@@ -19,7 +19,7 @@ export function feeEditor(current,t){
  field('fee_min',t('最低計費量','Minimum quantity'),r.minimum,lock)+field('fee_step',t('計費間隔','Billing increment'),r.step,lock)+
  field('fee_discount',t('優惠（折減 %）','Discount (%)'),r.discount,lock+' max="100"')+'</div>'+
  (afm?'<p class="note">'+t('限 AFM 自行操作。每筆依實際時數進位至整小時，最低 1 小時，不適用會員優惠。','AFM self-operation only. Round each session up to a full hour, minimum one hour. No membership discount.')+'</p>':'')+
- inputLabel(t('定價方式','Pricing'),'<select name="fee_kind">'+opt('uniform',t('統一價格','Uniform price'),r.uniform?'uniform':'')+opt('group',t('依收費身分','By identity'),!r.uniform?'group':'')+'</select>')+
+ inputLabel(t('定價方式','Pricing'),'<select name="fee_kind" '+lock+'>'+opt('uniform',t('統一價格','Uniform price'),r.uniform?'uniform':'')+opt('group',t('依收費身分','By identity'),!r.uniform?'group':'')+'</select>')+
  '<div data-single>'+inputLabel(t('單價（NT$）','Price (NT$)'),num('fee_price',r.uniform?r.rates[0].price:null,'placeholder="'+t('待確認','Pending')+'"'))+'</div>'+
  '<div data-multi><div data-rates>'+(r.uniform?(afm?billingDraft({id:'vero-afm'}).rates:[{name:'',price:null}]):r.rates).map(row=>rateRow(row,t)).join('')+'</div>'+
  btn('add',t('新增收費身分','Add rate'))+
@@ -62,6 +62,12 @@ export function bindFeeEditor(form,current,d,t){
   terms.hidden=el.fee_method.value==='none';multi.hidden=el.fee_kind.value==='uniform';single.hidden=!multi.hidden;
   for(const control of all('[name]'))control.disabled=!!control.closest('[hidden]')||
     current?.id==='vero-afm'&&['fee_min','fee_step','fee_unit','fee_discount'].includes(control.name);
+  if(current?.id==='vero-afm'){
+   el.fee_kind.value='group';el.fee_kind.disabled=true;
+   for(const row of all('.rate-row'))if(row.querySelector('[name=rate_name]').value==='免費'&&row.querySelector('[name=rate_price]').value==='0'){
+    for(const control of row.querySelectorAll('input,button'))control.disabled=true;
+   }
+  }
   for(const n of [el.fee_step,el.fee_min])n.step=el.fee_method.value==='hour'?'0.01':'1';
   el.fee_step.min=el.fee_step.step;
   one('summary').textContent=t('收費設定','Billing settings')+' · '+methodName(el.fee_method.value,t);

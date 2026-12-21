@@ -41,7 +41,7 @@ function sheet(widths,hidden=99){
  const banner=(i,text,s=1)=>{row(i,[{v:text,s}],s===1?34:31);merges.push('B'+i+':'+col(Math.min(hidden,widths.length)-1)+i);};
  const headers=(i,labels)=>row(i,labels.map(v=>({v,s:2})),32);
  const finish=(filter='')=>prolog+'<worksheet xmlns="'+ns+'"><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="3" customWidth="1"/>'+
-  widths.map((n,j)=>'<col min="'+(j+2)+'" max="'+(j+2)+'" width="'+n+'" customWidth="1"'+(j>=hidden?' hidden="1"':'')+'/>').join('')+'</cols><sheetData>'+rows.join('')+'</sheetData>'+
+  widths.map((n,j)=>'<col min="'+(j+2)+'" max="'+(j+2)+'" width="'+n+'" customWidth="1"'+(j>=hidden&&j<hidden+2?' hidden="1"':'')+'/>').join('')+'</cols><sheetData>'+rows.join('')+'</sheetData>'+
   (filter?'<autoFilter ref="'+filter+'"/>':'')+'<mergeCells count="'+merges.length+'">'+merges.map(m=>'<mergeCell ref="'+m+'"/>').join('')+'</mergeCells><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
  return {row,banner,headers,finish};
 }
@@ -61,13 +61,13 @@ export function usageWorkbook(report,scope=''){
  const labID=new Map(byLab.map((x,j)=>[x.lab_id,j+1]));
  const groupID=new Map(breakdown.map((x,j)=>[statementKey(x),j+1]));
  const title=report.from+' 至 '+report.to+'　'+scope+'　金額單位為新臺幣';
- const d=sheet([44,16,26,22,24,20,15,15,15,12,16,17,35,12,12],13);
- d.banner(2,'使用明細');d.banner(3,title,0);d.banner(5,'依預約編號去重。單價與計費量依該筆預約保留的費率及規則計算，待核對項目不列入已計價小計。',5);
- d.headers(7,['預約編號','使用日期','實驗室','使用者','儀器','收費身分','預約時數','實際時數','計費量','單位','單價','單筆費用','計費狀態／待核對原因','實驗室組','計價組']);
+ const d=sheet([44,16,26,22,24,20,15,15,15,12,16,17,35,12,12,21,29],13);
+ d.banner(2,'使用明細');d.banner(3,title,0);d.banner(5,'按預約及首次領用編號核對。儀器依核准時的費率與實際用量計算，探針只計一次，待核對金額不列入已計價小計。',5);
+ d.headers(7,['預約編號／領用編號','使用日期','實驗室','使用者','儀器','收費身分','預約時數','實際時數','計費量','單位','單價','單筆費用','計費狀態／待核對原因','實驗室組','計價組','身分來源','耗材編號']);
  rows.forEach((r,j)=>{
   const i=8+j;
   d.row(i,[r.id,{v:Date.parse(r.day+'T00:00:00Z')/86400000+25569,s:7},r.lab,r.user,r.instrument,r.identity,decimal(r.booked),decimal(r.actual),decimal(r.quantity),r.unit,decimal(r.price),
-   amount(r.amount),{v:r.reason||'已計價',s:r.reason?4:0},labID.get(r.lab_id),groupID.get(statementKey(r))],35);
+   amount(r.amount),{v:r.reason||'已計價',s:r.reason?4:0},labID.get(r.lab_id),groupID.get(statementKey(r)),r.source||'歷史未記錄',r.serial||''],35);
  });
  const end=rows.length+7;
  const s=sheet([30,17,16,16,19,16,19,19,20]);
@@ -103,6 +103,6 @@ export function usageWorkbook(report,scope=''){
  '_rels/.rels':links([['officeDocument','xl/workbook.xml']]),
  'xl/workbook.xml':prolog+'<workbook xmlns="'+ns+'" xmlns:r="'+rels+'"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="實驗室總表" sheetId="1" r:id="rId1"/><sheet name="使用明細" sheetId="2" r:id="rId2"/></sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>',
  'xl/_rels/workbook.xml.rels':links([['worksheet',files[1]],['worksheet',files[2]],['styles',files[3]]]),
- 'xl/styles.xml':styles,'xl/worksheets/sheet1.xml':s.finish(),'xl/worksheets/sheet2.xml':d.finish(rows.length?'B7:P'+end:'')
+ 'xl/styles.xml':styles,'xl/worksheets/sheet1.xml':s.finish(),'xl/worksheets/sheet2.xml':d.finish(rows.length?'B7:R'+end:'')
  });
 }

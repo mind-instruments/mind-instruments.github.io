@@ -1,8 +1,10 @@
-import {lockBilling,recordSamples} from './billing.js';
+import {bulletinProjection,bulletinAction,bulletinCommand} from './bulletins.js';
+import {lockBilling,recordSamples,saveTariff} from './billing.js';
 import {stockProjection,stockCommand,guardConvertedStock,setBoxCategory} from './consumables.js';
 import {validateWeeklyApproval,pldCommand,pldSnapshot,reconcilePld,pausedHolds,updateCertifiedOffers} from './pld.js';
 import {boxSlots} from './box-inventory.js';
 import {boxInventory,canTakeItem,canViewItem,listedForBox,purchaseAllowed,setBoxAccess,filterBoxHistory} from './box-access.js';
+import {refreshPendingProbeQuotes,updateProbePrice,projectProbeFees,lockProbeCharge,checkProbeQuote} from './probe-prices.js';
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
 import {validTimestamp} from './dates.js';
@@ -132,6 +134,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
   d=upgradeData(structuredClone(d));
   const u = d.users.find(x => x.id === id); need(u && !u.blacklisted_at, 'login_required');
   const inventory=boxInventory(d,u);
+  projectProbeFees(d,inventory,u);
   const retiredLabs=new Set(d.labs.filter(l=>l.deleted_at).map(l=>l.id));
   const ownOrManaged = x => x.user_id === id || x.operator_id === id || (active(u) && labAccess(u, x.lab_id));
   const usersById=new Map(d.users.map(x=>[x.id,x]));
@@ -149,7 +152,7 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     ...(certifier?{certification_members:d.users.filter(x=>x.lab_id&&!x.blacklisted_at).map(({id,name,lab_id,status})=>({id,name,lab_id,status}))}:{}),
     users: d.users.filter(x => x.id === id || (active(u) && (system(u) || x.lab_id === u.lab_id && manager(u)))).map(x=>{if(system(u))return x;if(x.id===id)return u;const {blacklist_history,blacklist_reason,blacklisted_by,managed_instrument_ids,requested_lab_id,lab_change_id,lab_change_at,...visible}=x;return visible;}),
     people: d.users.filter(x => reviewing.has(x.id) || u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
-    ...inventory,...stockProjection(d,u),
+    ...inventory,...stockProjection(d,u),...bulletinProjection(d,u),
     // Occupancy is shared. Private fields and identities are not.
     bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => historyAccess(d,u,'bookings',b.id) ? b : ownOrManaged(b) ? bookingView(u,b) : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
     // A filtered inventory must not leak hidden probes through pending requests.
@@ -200,19 +203,21 @@ function notifyApproval(d,b,now,extension){
  notice(d,b.user_id,extension?'extension_approved':'booking_approved',extension?.id||b.id,message,now,
   {booking_id:b.id,approval_schedule:b.start+'|'+b.end});
 }
-export function command(source, actorId, action, a = {}, { now = Date.now(), calendarMode = 'simulated', acceptingWaitlist } = {}) {
+export function command(source, actorId, action, a = {}, { now = Date.now(), calendarMode = 'simulated', acceptingWaitlist, mailEnabled=false } = {}) {
   const d = upgradeData(structuredClone(source)), u = d.users.find(x => x.id === actorId), stamp = new Date(now).toISOString();
   need(u, 'login_required');
   need(!u.blacklisted_at, 'blacklisted');
   need(active(u, now) || action==='rename_self'&&u.status==='pending' || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
+  if(bulletinAction(action))return {data:d,result:bulletinCommand(d,u,action,a,now,mailEnabled)};
   const epoch=bookingEpoch(d,action,a);
   if(a.booking_unit_revision!==undefined)need(a.booking_unit_revision===(u.unit_revision??0),'unit_changed');
   if(a.attendance_revision!==undefined){const target=instrumentFor(d,bookingTargetId(d,action,a));need(a.attendance_revision===(typeof a.attendance_revision==='number'?(target?.mode_revision??0):attendanceRevision(target)),'stale_request');}
   if(epoch!==undefined)need((a.booking_epoch===undefined?0:a.booking_epoch)===epoch,'booking_mode_changed');
   if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
   if(['save_stock_item','move_stock_item','classify_stock_table'].includes(action))return {data:d,result:stockCommand(d,u,action,a,stamp)};
+  if(action==='save_instrument_billing')return saveTariff(d,u,a,stamp);
   guardConvertedStock(d,action,a);
-  if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}
+  if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);refreshPendingProbeQuotes(d);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}
   if(action==='preview_history'||action==='import_history'){
     const result=importHistory(d,u,a.rows,a.reason,now);
     if(action==='preview_history'||result.errors.length)return {data:structuredClone(source),result};
@@ -244,6 +249,10 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   if(['plan_maintenance','close_maintenance','cancel_training'].includes(action)&&workflow)
     refreshWaitlist(d,now,validateSlot,[workflow]);
   if(action==='add_probe_table'&&workflow)setBoxCategory(d,workflow,a);
+  if(action==='correct_probe'&&workflow){
+   const usage=d.usages.at(-1);
+   lockProbeCharge(d,find(d.probes,usage.probe_id),find(d.users,usage.user_id),usage);
+  }
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,...(action==='certification_validity'?{instrument_id:workflow.after.instrument_id}:{}),actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
     case 'create_bookings': {
@@ -297,8 +306,13 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       if (action === 'approve_extension') { need(b.end === x.original_end, 'stale_request'); reviewExpiredHolds(d,now,validateSlot,{...b,start:b.end,end:x.end}); validateSlot(d, subject, b.start, x.end, now, b.id, true,resourceId(b));checkMethod(b); b.end = x.end;reserveRequiredAccessories(d,b); queueCalendar(d, b, calendarMode, stamp); x.status = 'approved'; } else { need(text(a.reason), 'reason_required'); x.status = 'rejected'; x.reason = text(a.reason); }
       Object.assign(x, { approved_by: u.id, reviewed_at: stamp }); if(action==='approve_extension')notifyApproval(d,b,now,x); entity = x; break;
     }
-    case 'purchase_probe': { const p = find(d.probes, a.probe_id);need(purchaseAllowed(d,d.probe_tables.find(b=>b.id===p.table_id),u,now,p),'box_restricted');need(!p.price_pending,'price_pending'); need(!p.lab_id && p.status === 'available' && (!p.condition||p.condition==='good') && d.probe_tables.find(t=>t.id===p.table_id)?.status==='published', 'stock_unavailable'); need(!d.purchases.some(x => x.user_id === u.id && x.probe_id === p.id && x.status === 'pending'), 'duplicate_request'); const x = { id: uid(), probe_id: p.id, user_id: u.id, lab_id: u.lab_id, status: 'pending', created_at: stamp, pricing:priced(d,u,p.price,'probe'),price: priced(d,u,p.price,'probe').amount }; d.purchases.push(x); if (manager(u)) approvePurchase(x); entity = x; break; }
-    case 'approve_purchase': case 'reject_purchase': { const x = find(d.purchases, a.id); subject = find(d.users, x.user_id); need(manages(u, subject) && x.status === 'pending', 'forbidden'); if (action === 'approve_purchase') approvePurchase(x); else { need(text(a.reason), 'reason_required'); Object.assign(x, { status: 'rejected', reason: text(a.reason), reviewed_at: stamp, reviewed_by: u.id }); } entity = x; break; }
+    case 'set_probe_price': {
+      entity=updateProbePrice(d,u,a);detail={scope:entity.scope,price:entity.price,count:entity.count,table_id:entity.table_id};break;
+    }
+    case 'purchase_probe': { const p = find(d.probes, a.probe_id);need(purchaseAllowed(d,d.probe_tables.find(b=>b.id===p.table_id),u,now,p),'box_restricted');need(!p.price_pending,'price_pending');checkProbeQuote(a,p,priced(d,u,p.price,'probe').amount); need(!p.lab_id && p.status === 'available' && (!p.condition||p.condition==='good') && d.probe_tables.find(t=>t.id===p.table_id)?.status==='published', 'stock_unavailable'); need(!d.purchases.some(x => x.user_id === u.id && x.probe_id === p.id && x.status === 'pending'), 'duplicate_request'); const x = { id: uid(), probe_id: p.id, user_id: u.id, lab_id: u.lab_id, price_revision:p.price_revision??0, status: 'pending', created_at: stamp, pricing:priced(d,u,p.price,'probe'),price: priced(d,u,p.price,'probe').amount }; d.purchases.push(x); if (manager(u)) approvePurchase(x); entity = x; break; }
+    case 'approve_purchase': case 'reject_purchase': { const x = find(d.purchases, a.id); subject = find(d.users, x.user_id); need(manages(u, subject) && x.status === 'pending', 'forbidden'); if (action === 'approve_purchase') {
+       const item=find(d.probes,x.probe_id);checkProbeQuote(a,item,priced(d,subject,item.price,'probe').amount);approvePurchase(x);
+     } else { need(text(a.reason), 'reason_required'); Object.assign(x, { status: 'rejected', reason: text(a.reason), reviewed_at: stamp, reviewed_by: u.id }); } entity = x; break; }
     case 'sign_probe': {
       const p = find(d.probes, a.id), t = find(d.users, a.user_id); need(d.probe_tables?.some(table => table.id === p.table_id && table.status !== 'draft'), 'table_required'); need(t.id === u.id || manages(u, t), 'forbidden');
       if(t.id!==u.id||a.expected_unit_revision!==undefined)need((a.expected_unit_revision??0)===(t.unit_revision??0),'unit_changed');
@@ -306,7 +320,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       need(canSign(d, t, p,now), 'probe_permission');
       need(t.id===u.id||canViewItem(d.probe_tables.find(b=>b.id===p.table_id),u,p,now),'forbidden');
       need(p.status==='available'&&!p.holder&&(!p.condition||p.condition==='good'),'probe_unavailable');
-      Object.assign(p, { holder: t.id, status: 'in_use' }); d.usages.push({ id: uid(), probe_id: p.id, user_id: t.id, actor_id: u.id, taken_at: stamp, instrument_id:p.instrument_id,lab_id:p.lab_id,model:p.model,returned_at: null }); entity = p; subject = t; break;
+      Object.assign(p, { holder: t.id, status: 'in_use' }); d.usages.push({ id: uid(), probe_id: p.id, user_id: t.id, actor_id: u.id, taken_at: stamp, instrument_id:p.instrument_id,lab_id:p.lab_id,model:p.model,returned_at: null });lockProbeCharge(d,p,t,d.usages.at(-1),a); entity = p; subject = t; break;
     }
     case 'probe_condition': case 'return_probe': {
       const p = find(d.probes, a.id); need(p.status === 'in_use' && (p.holder === u.id || active(u) && labAccess(u, p.lab_id)), 'forbidden'); subject = find(d.users, p.holder); need(['good', 'worn', 'contaminated', 'damaged'].includes(a.condition), 'invalid_condition');

@@ -91,3 +91,22 @@ Object.assign(errors,{
  duplicate_waitlist:['已在此儀器與時段的候補清單中，請查看原候補狀態。','You already have an active waitlist entry for this instrument and time. Check the existing entry.'],
  import_format:['匯入格式無效。CSV 需有唯一的 start、end 欄名，各列欄數相同；含逗號或換行的內容請用雙引號包住。','Invalid import format. CSV needs unique start/end headers and matching column counts. Quote fields containing commas or newlines.']
 });
+
+Object.assign(labels,{
+ save_campaign:['已儲存草稿','Draft saved'],preview_campaign:['已更新通知名單','Audience updated'],
+ test_campaign:['已安排寄測試信給自己','Test email queued'],send_campaign:['已確認發布','Publication confirmed'],
+ retry_campaign:['已安排重寄失敗項目','Failed emails queued for retry'],save_bulletin:['已儲存公告','Announcement saved'],
+ unpublish_bulletin:['公告已撤下','Announcement removed']
+});
+Object.assign(errors,{
+ campaign_empty:['沒有符合條件的啟用帳號，請修改通知對象。','No eligible active recipients. Edit the audience.'],
+ campaign_no_email:['沒有可用的寄送信箱，請先核對帳號信箱。','No valid email address. Check the account email.'],
+ campaign_busy:['測試信仍在寄送中，請稍候再確認。','A test email is already queued. Check again later.'],
+ campaign_retry_stale:['失敗名單已變更，請關閉視窗、更新結果後重新核對。','The failed list changed. Close this window, refresh results and check again.'],
+ campaign_failed_only:['已無明確失敗的項目，請更新寄送結果。','No failed emails remain. Refresh delivery results.'],
+ campaign_dates:['請核對台北日期與時間，結束時間須晚於開始時間。','Check Taipei dates and times. End must be later than start.'],
+ campaign_expired:['下架時間須晚於現在。','Expiration must be in the future.'],
+ campaign_preview_stale:['通知名單已變更或預覽已過期，請返回編輯並重新預覽。','The audience changed or the preview expired. Go back and preview again.'],
+ confirmation_required:['請核對名單及內容後再確認發布。','Check the recipients and message before publishing.'],
+ mail_not_configured:['寄信服務尚未連線，請先確認寄件帳號。','Email is not configured. Check the sender account.']
+});

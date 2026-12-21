@@ -169,7 +169,7 @@ export function applyWorkflow(d,u,action,a,now,listedForBox){
     setBoxAccess(d,u,t,a);
     if(a.price!==undefined){
       need(Number.isFinite(a.price)&&a.price>=0,'invalid_price');
-      for(const p of d.probes.filter(p=>p.table_id===t.id&&p.price_pending)){p.price=a.price;delete p.price_pending;}
+      for(const p of d.probes.filter(p=>p.table_id===t.id&&p.price_pending)){p.price=a.price;delete p.price_pending;p.price_revision=(p.price_revision??0)+1;}
       t.price_pending=false;
     }
     if(a.capacity!==undefined)reconcileBox(d,t,a,receive,movement);

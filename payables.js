@@ -13,7 +13,7 @@ function group(rows,key){
  return [...groups.values()];
 }
 // Called only on rows already scoped by analyze(). One session, one Taipei usage date.
-export function labStatement(data,bookings,from,to,now,detail=false){
+export function labStatement(data,bookings,from,to,now,detail=false,charges=[]){
  const byId=new Map(),users=new Map(data.users.map(x=>[x.id,x.name])),labs=new Map(data.labs.map(x=>[x.id,x.name]));
  const machines=new Map(data.instruments.map(x=>[x.id,x.name]));
  for(const b of bookings){
@@ -30,11 +30,15 @@ export function labStatement(data,bookings,from,to,now,detail=false){
   const reason=!Number.isFinite(entry)&&!Number.isFinite(exit)?'缺簽到與簽退':!Number.isFinite(entry)?'缺簽到':!Number.isFinite(exit)?'缺簽退':!actual?'出勤待核對':bill.reason||(!numeric(bill.amount)?'缺計費規則':'');
   const booked=(Date.parse(b.end)-Date.parse(b.start))/3600000;
   byId.set(b.id,{id:b.id,day,lab_id:b.lab_id,lab:bill.lab_name||labs.get(b.lab_id)||'未指定',user:b.billing?.user_name||users.get(b.user_id)||'—',
-   instrument:b.instrument_name||machines.get(instrument_id)||'—',instrument_id,method:bill.method||'',identity:bill.identity||'—',
+   instrument:b.instrument_name||machines.get(instrument_id)||'—',instrument_id,method:bill.method||'',identity:bill.identity||'—',source:bill.source||'歷史未記錄',kind:'instrument',
    booked:booked>0?booked:null,actual,quantity:actual?bill.quantity??null:null,unit:bill.unit||'—',price:bill.price??null,amount:reason?null:bill.amount,reason});
  }
+ for(const x of charges){
+  const id='probe:'+x.id;
+  if(!byId.has(id))byId.set(id,{...x,id,kind:'probe',booked:null,actual:null,method:'probe',source:x.source==='purchase'?'購買鎖價':'首次領用',instrument:x.instrument+' · 探針'});
+ }
  const rows=[...byId.values()].sort((a,b)=>a.day.localeCompare(b.day)||a.id.localeCompare(b.id));
- return {from,to,...summarizeStatement(rows),...(detail?{rows}:{})};
+ return {from,to,identities:[...new Set(rows.filter(x=>x.kind==='instrument').map(x=>x.identity==='—'?'未指定':x.identity))],...summarizeStatement(rows),...(detail?{rows}:{})};
 }
 export const statementKey=r=>JSON.stringify([r.lab_id,r.instrument_id,r.method,r.unit]);
 export function summarizeStatement(rows){
