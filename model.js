@@ -7,7 +7,7 @@ import {validTimestamp} from './dates.js';
 import {notice,validatePlanningSlot,operatorLevel,operatorAuthorized,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,reviewCandidates,reviewRow,requireBookingReviewers,certificationValid,reserveRequiredAccessories} from './planning-core.js';
 import {applyPlanning,previewPlanning,reconcilePlanning,refreshWaitlist,reviewWaitlistEligibility,reviewExpiredHolds} from './planning-actions.js';
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
-import {attendanceTimes,attendanceSettings} from './attendance.js';
+import {attendanceRevision,attendanceTimes,attendanceSettings} from './attendance.js';
 import {applyWorkflow, slotsFor,closeAttendanceRequests} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
 import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, configureInstrument, openingPolicy, openingStage, openingDayOffset, validatedOpeningPolicy, instrumentView, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
@@ -196,7 +196,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
   need(!u.blacklisted_at, 'blacklisted');
   need(active(u, now) || action==='rename_self'&&u.status==='pending' || ['cancel_booking', 'return_probe', 'probe_condition', 'checkout_booking', 'request_attendance'].includes(action), 'inactive');
   const epoch=bookingEpoch(d,action,a);
-  if(a.attendance_revision!==undefined){const target=instrumentFor(d,action==='accept_waitlist'?d.waitlist.find(w=>w.id===a.id)?.instrument_id:a.instrument_id);need(a.attendance_revision===(target?.mode_revision??0),'stale_request');}
+  if(a.attendance_revision!==undefined){const target=instrumentFor(d,action==='accept_waitlist'?d.waitlist.find(w=>w.id===a.id)?.instrument_id:a.instrument_id);need(a.attendance_revision===(typeof a.attendance_revision==='number'?(target?.mode_revision??0):attendanceRevision(target)),'stale_request');}
   if(epoch!==undefined)need((a.booking_epoch===undefined?0:a.booking_epoch)===epoch,'booking_mode_changed');
   if(d.labs.some(l=>l.deleted_at&&[a.lab_id,...(Array.isArray(a.lab_ids)?a.lab_ids:[]),a.scope==='lab'&&a.subject_id,a.kind==='lab'&&a.id].includes(l.id)))fail('lab_unavailable');
   if(['save_fee_category','assign_fee_category'].includes(action)){const result=pricingCommand(d,u,action,a);d.audit.unshift({id:uid(),action,entity_id:result.id,actor_id:u.id,user_id:u.id,lab_id:u.lab_id,created_at:stamp,detail:{...result}});return {data:d,result};}

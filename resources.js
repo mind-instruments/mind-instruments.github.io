@@ -1,3 +1,4 @@
+import {attendanceRevision} from './attendance.js';
 import {upgradePlanning,certificationValid,enabled,reviewEligible} from './planning-core.js';
 import {upgradeWorkflows} from './workflows.js';
 export const DEFAULT_INSTRUMENT='vero-afm';
@@ -93,7 +94,7 @@ export function stampBooking(d,action,args){
  const epoch=bookingEpoch(d,action,args);
  if(epoch!==undefined&&['create_booking','create_bookings','create_series','import_bookings','accept_waitlist','pld_claim','pld_preferences'].includes(action)){
   const id=action==='accept_waitlist'?d.waitlist?.find(w=>w.id===args.id)?.instrument_id:args.instrument_id;
-  return {...args,booking_epoch:epoch,attendance_revision:instrumentFor(d,id)?.mode_revision??0};
+  return {...args,booking_epoch:epoch,attendance_revision:attendanceRevision(instrumentFor(d,id))};
  }
  return epoch===undefined?args:{...args,booking_epoch:epoch};
 }

@@ -1,6 +1,11 @@
 // Taipei has no daylight saving transitions. Keep the exact same intervals for
 // server decisions, the final booking preview, personal cards and mail.
 const minute=60000;
+// Opening priorities have separate live validation, so a priority change
+// must not mask a precise "not open yet" error with a generic stale form.
+export function attendanceRevision(i){
+ return JSON.stringify([i?.checkin_minutes??null,i?.checkout_minutes??null,!!i?.review_required]);
+}
 export function attendanceSettings(args,previous){
  const {checkin_minutes:ci,checkout_minutes:co}=args;
  if(ci===undefined&&co===undefined)return savedMinutes(previous);
