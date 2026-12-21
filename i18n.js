@@ -101,6 +101,7 @@ Object.assign(labels,{
 Object.assign(errors,{
  campaign_empty:['沒有符合條件的啟用帳號，請修改通知對象。','No eligible active recipients. Edit the audience.'],
  campaign_no_email:['沒有可用的寄送信箱，請先核對帳號信箱。','No valid email address. Check the account email.'],
+ campaign_test_done:['本版已試寄或結果未確認，請先核對信箱。若要再次試寄，請重新儲存草稿。','Test already submitted or unconfirmed. Check your inbox before saving a new draft revision to test again.'],
  campaign_busy:['測試信仍在寄送中，請稍候再確認。','A test email is already queued. Check again later.'],
  campaign_retry_stale:['失敗名單已變更，請關閉視窗、更新結果後重新核對。','The failed list changed. Close this window, refresh results and check again.'],
  campaign_failed_only:['已無明確失敗的項目，請更新寄送結果。','No failed emails remain. Refresh delivery results.'],

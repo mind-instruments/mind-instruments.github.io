@@ -123,7 +123,7 @@ export function createBulletinsUI(get){
    const buttons=[...foot.querySelectorAll('button:not(:disabled)')];
    buttons.forEach(x=>{x.disabled=true;});
    const error=dialog().querySelector('.form-error');error.textContent='';
-   try{await fn(b);}catch(e){error.textContent=get().err(e);}finally{buttons.forEach(x=>{x.disabled=false;});}
+   try{await fn(b);}catch(e){error.textContent=get().err(e);}finally{buttons.forEach(x=>{x.disabled=!!x.dataset.submitted;});}
   };
   foot.insertBefore(b,foot.querySelector('[type=submit]'));
   return b;
@@ -254,32 +254,40 @@ export function createBulletinsUI(get){
    '<p class="note" data-test-status role="status"></p>';
   modal(t('發布前確認','Confirm publication'),body,async()=>{
    editable();
+   if(stale)throw Error('campaign_preview_stale');
    if(testing||blocked||noMail)throw Error('campaign_no_email');
    if(mail&&!form.elements.verified?.checked)throw Error('confirmation_required');
    foot.dataset.locked='1';
    try{await run('send_campaign',{...ref(row),token:preview.token,confirm:true});}catch(e){
     delete foot.dataset.locked;
-    if(['preview_stale','stale_request'].includes(e.message))throw Error('campaign_preview_stale');
+    if(['preview_stale','stale_request'].includes(e.message)){
+     stale=true;submit.dataset.stale='1';
+     if(form.elements.verified){form.elements.verified.checked=false;form.elements.verified.disabled=true;}
+     await refresh();
+     throw Error('campaign_preview_stale');
+    }
     throw e;
    }
   });
-  const {form,submit,foot}=footer(buttonText);let testing=false;
+  const {form,submit,foot}=footer(buttonText);let testing=false,stale=false;
   submit.dataset.bulletin='confirm';
   submit.disabled=mail||!preview.total;
   if(form.elements.verified)form.elements.verified.onchange=()=>{submit.disabled=testing||!form.elements.verified.checked;};
-  toolbar(foot,t('返回編輯','Back to edit'),'back',()=>compose(row));
+  toolbar(foot,t('返回編輯','Back to edit'),'back',async()=>{compose(stale?find(row.id):row);});
   if(mail){
    const test=toolbar(foot,t('寄測試信給自己','Send me a test'),'test',async()=>{
-    editable();testing=true;
+    editable();if(stale)throw Error('campaign_preview_stale');testing=true;
     if(form.elements.verified)form.elements.verified.disabled=true;
     const info=form.querySelector('[data-test-status]');
     try{
      await run('test_campaign',ref(row));
+     test.dataset.submitted='1';
      info.textContent=t('已安排測試信，請到自己的收件匣確認。','Test email queued. Check your own inbox.');
      await refresh();
     }finally{testing=false;if(form.elements.verified)form.elements.verified.disabled=false;}
    });
-   test.disabled=!!blocked;
+   test.disabled=!!blocked||['pending','sending','accepted','unknown'].includes(row.test_status);
+   if(row.test_status)form.querySelector('[data-test-status]').textContent=t('測試信','Test email')+' · '+statusText(t,row.test_status);
   }
  }
  async function previewDraft(id){
@@ -314,9 +322,10 @@ export function createBulletinsUI(get){
    (blocked?'<p class="bulletin-warning">'+blocked+'</p>':''),async()=>{
     editable();if(blocked)throw Error('mail_not_configured');
     try{await run('retry_campaign',{...ref(row),confirm:true,failed_ids:failed.map(r=>r.id)});}
-    catch(e){if(e.message==='preview_stale')throw Error('campaign_retry_stale');throw e;}
+    catch(e){if(e.message==='preview_stale'){retrySubmit.dataset.stale='1';await get().refresh();throw Error('campaign_retry_stale');}throw e;}
    });
-  footer(t('確認重寄 ','Retry ')+row.stats.failed+t(' 封',' emails')).submit.disabled=!!blocked;
+  const retrySubmit=footer(t('確認重寄 ','Retry ')+row.stats.failed+t(' 封',' emails')).submit;
+  retrySubmit.disabled=!!blocked;
  }
  function updatePost(id,remove){
   const row=activePost(id),{t,esc,modal,run}=get();

@@ -56,7 +56,7 @@ function scopeOf(u){
 function sameScope(c,u){
  const s=c.scope;
  return s.role===u.role&&s.lab_id===u.lab_id&&s.unit_revision===(u.unit_revision??0)&&
-  (s.role!=='instrument_manager'||s.instrument_ids.every(id=>u.managed_instrument_ids?.includes(id)));
+  (s.role!=='instrument_manager'||s.instrument_ids.some(id=>u.managed_instrument_ids?.includes(id)));
 }
 function allowed(g,t){
  return g&&(!t.all||g.all)&&t.lab_ids.every(id=>g.lab_ids.includes(id))&&
@@ -82,9 +82,25 @@ function audience(d,t,scope,now){
  return d.users.filter(u=>live(u,now)&&(t.all||t.lab_ids.includes(u.lab_id)||selected.has(u.id)||
   users.has(u.id)&&(scope.role==='system_admin'||scope.role==='lab_manager'&&u.lab_id===scope.lab_id)));
 }
+// A grant added after save must not silently widen an existing audience.
+// Dropping an unrelated machine must not cancel a notice for retained machines.
+function currentAudience(d,c,now){
+ const s=c.scope;
+ if(s.role!=='instrument_manager')return audience(d,c.targets,s,now);
+ const author=d.users.find(u=>u.id===c.author_id);
+ const g=groups(d,author,now);
+ if(!canEdit(c,author,g))return [];
+ const instrument_ids=s.instrument_ids.filter(id=>g.instrument_ids.includes(id));
+ return audience(d,c.targets,{...s,instrument_ids},now);
+}
+function accessibleRows(d,c,now){
+ if(c.scope.role!=='instrument_manager')return c.rows||[];
+ const ids=new Set(currentAudience(d,c,now).map(x=>x.id));
+ return (c.rows||[]).filter(r=>ids.has(r.id));
+}
 function resolve(d,c,now){
  const seen=new Set();
- const rows=audience(d,c.targets,c.scope,now).map(u=>{
+ const rows=currentAudience(d,c,now).map(u=>{
   const to=mailAddress(u),valid=validMail(to),duplicate=valid&&seen.has(to);
   if(valid)seen.add(to);
   return {id:u.id,name:u.name,lab_id:u.lab_id,unit_revision:u.unit_revision??0,to,valid,duplicate};
@@ -106,23 +122,25 @@ function resultRow(row){
  const {id,name,status,error,attempts,sent_at}=row;
  return {id,name,status,error,attempts,sent_at};
 }
-function viewCampaign(c){
+function viewCampaign(d,c,now){
  const {id,revision,author_id,author_name,created_at,updated_at,published_at,status,mode,title,body,pinned,expires_at,targets}=c;
- const results=(c.rows||[]).map(resultRow);
+ const results=accessibleRows(d,c,now).map(resultRow);
+ const visible=c.scope.role==='instrument_manager'?new Set(currentAudience(d,c,now).map(u=>u.id)):null;
+ const shown=visible?{...targets,user_ids:targets.user_ids.filter(id=>visible.has(id))}:targets;
  const stats={total:results.length,invalid:0,pending:0,sending:0,accepted:0,failed:0,unknown:0,skipped:0};
  for(const r of results)if(Object.hasOwn(stats,r.status))stats[r.status]++;
- return {id,revision,author_id,author_name,created_at,updated_at,published_at,status,mode,title,body,pinned,expires_at,targets,
+ return {id,revision,author_id,author_name,created_at,updated_at,published_at,status,mode,title,body,pinned,expires_at,targets:shown,
   stats,results,test_status:c.test?.status};
 }
 export function bulletinProjection(d,u,now=Date.now()){
  const g=groups(d,u,now),bulletins=[],campaigns=[];
  for(const c of d.campaigns||[]){
   const editable=canEdit(c,u,g);
-  if(editable)campaigns.push(viewCampaign(c));
+  if(editable)campaigns.push(viewCampaign(d,c,now));
   if(!c.board)continue;
   const status=boardStatus(c.board,now);
   const recipient=status!=='removed'&&c.rows.some(r=>r.id===u.id&&r.unit_revision===(u.unit_revision??0))&&
-   audience(d,c.targets,c.scope,now).some(x=>x.id===u.id);
+   currentAudience(d,c,now).some(x=>x.id===u.id);
   if(!editable&&!recipient)continue;
   const {id,author_id,author_name,published_at}=c;
   bulletins.push({id,author_id,author_name,published_at,...c.board,status,editable,recipient});
@@ -148,13 +166,14 @@ export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
  const receipt=()=>({id:c.id,revision:c.revision});
  if(action==='save_campaign'){
   need(c.status==='draft','stale_request');
+  need(!['pending','sending'].includes(c.test?.status),'campaign_busy');
   need(['mail','board','both'].includes(a.mode));
   const t=targets(a.targets);
   need(allowed(g,t),'forbidden');
   const choices=new Set(people(d,g,now).map(x=>x.id));
   need(t.user_ids.every(id=>choices.has(id)),'forbidden');
   const board=boardFields(a.mode==='mail'?{}:a,now);
-  Object.assign(c,{...textFields(a,true),...board,mode:a.mode,targets:t,updated_at:at});
+  Object.assign(c,{...textFields(a,true),...board,mode:a.mode,targets:t,scope:scopeOf(u),updated_at:at});
   c.revision++;delete c.preview;delete c.test;
  }else if(action==='save_bulletin'||action==='unpublish_bulletin'){
   const board=c.board;
@@ -167,7 +186,8 @@ export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
  }else if(action==='retry_campaign'){
   need(c.status==='published'&&isMail(c),'stale_request');
   need(a.confirm===true,'confirmation_required');need(mailEnabled,'mail_not_configured');
-  const failed=c.rows.filter(r=>r.status==='failed');
+  const visible=accessibleRows(d,c,now);
+  const failed=visible.filter(r=>r.status==='failed');
   need(failed.length,'campaign_failed_only');
   // A pending delivery may fail while the author is reading a retry dialog.
   // Never include that new failure without a fresh confirmation.
@@ -175,7 +195,7 @@ export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
    need(Array.isArray(a.failed_ids)&&a.failed_ids.length===failed.length,'preview_stale');
    const ids=new Set(a.failed_ids);
    need(failed.every(r=>ids.has(r.id)),'preview_stale');
-  }else need(!c.rows.some(r=>['pending','sending'].includes(r.status)),'preview_stale');
+  }else need(!visible.some(r=>['pending','sending'].includes(r.status)),'preview_stale');
   for(const row of failed)row.status='pending';
   c.revision++;c.updated_at=at;
  }else{
@@ -186,6 +206,7 @@ export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
    const to=mailAddress(u);
    need(validMail(to),'campaign_no_email');
    need(!['pending','sending'].includes(c.test?.status),'campaign_busy');
+   need(!['accepted','unknown'].includes(c.test?.status),'campaign_test_done');
    c.test={id:u.id,to,job_id:uid(),status:'pending',attempts:0};
   }else{
    if(c.mode!=='mail')boardFields(c,now);
@@ -225,7 +246,7 @@ function campaignRecipient(d,c,row,now){
  if(!canEdit(c,author,groups(d,author,now)))return false;
  if(row===c.test)return row.id===author.id&&row.to===mailAddress(author);
  if(c.status!=='published'||!isMail(c))return false;
- return audience(d,c.targets,c.scope,now).some(u=>u.id===row.id&&mailAddress(u)===row.to&&
+ return currentAudience(d,c,now).some(u=>u.id===row.id&&mailAddress(u)===row.to&&
   u.lab_id===row.lab_id&&(u.unit_revision??0)===row.unit_revision);
 }
 function deliveries(c){

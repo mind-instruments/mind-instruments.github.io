@@ -225,7 +225,7 @@ function modal(title,body,onSubmit){const dialog=$('#dialog');
   reload.onclick=async()=>{dialog.close();try{await refresh();}catch(err2){toast(err(err2));}};
   error.append(' ',reload);
  }
- }else toast(err(e));}}finally{busy=false;btn.disabled=false;}};bindUnitPicker(dialog);if(!dialog.open)dialog.showModal();}
+ }else toast(err(e));}}finally{busy=false;btn.disabled=btn.dataset.stale==='1';}};bindUnitPicker(dialog);if(!dialog.open)dialog.showModal();}
 function render(){
  state.renderMinute=Math.floor(Date.now()/60000);
  if(!manager(me()))state.manage=false;
