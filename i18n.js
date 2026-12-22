@@ -13,6 +13,7 @@ export const labels = {
  create_booking:['送出預約','Booking submitted'],approve_booking:['核准預約','Booking approved'],reject_booking:['拒絕預約','Booking declined'],cancel_booking:['取消預約','Booking cancelled'],checkin_booking:['預約簽到','Checked in'],checkout_booking:['預約簽退','Checked out'],request_extension:['申請延長','Extension requested'],approve_extension:['核准延長','Extension approved'],reject_extension:['拒絕延長','Extension declined'],purchase_probe:['購買耗材','Consumable purchase'],approve_purchase:['核准購買','Purchase approved'],reject_purchase:['拒絕購買','Purchase declined'],sign_probe:['簽署耗材','Item signed out'],return_probe:['歸還耗材','Item returned'],probe_condition:['更新耗材狀況','Condition updated'],probe_permissions:['變更耗材權限','Probe access changed'],review_probe:['檢查耗材','Item reviewed'],add_probe:['耗材入庫','Item added'],update_user:['變更帳號權限','Account updated'],update_rules:['變更規則','Rules updated'],retry_calendar:['重試日曆同步','Calendar retry']
 };
 export const errors = {
+  attendance_overlap:['出勤時間與同一台儀器的其他場次重疊，請核對實際到離場時間。','Attendance overlaps another session on this instrument. Check the actual arrival and departure times.'],
  invalid_category:['請檢查類別名稱是否重複或空白。每台儀器最多 40 個類別，限一個格位類別。','Enter distinct category names. Up to 40 categories and one position layout per instrument.'],
  category_in_use:['既有類別只能改名或調整順序。','Existing categories can only be renamed or reordered.'],
  invalid_quantity:['請輸入有效的整數數量。','Enter a valid whole quantity.'],

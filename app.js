@@ -180,11 +180,17 @@ async function refresh(periodic=false){try{const next=await api.snapshot(state.p
    // Recheck every selected hour. Another booking or a revised opening may
    // affect only part of a range, including selections outside the viewport.
    const now=Date.now();
-   const taken=next.bookings.filter(b=>resourceId(b)===state.instrument&&(occupied(b)||b.status==='pending'&&b.user_id===next.me.id));
+   const mine=next.bookings.filter(b=>resourceId(b)===state.instrument&&b.status==='pending'&&b.user_id===next.me.id);
    for(const ts of state.selected){
-    const held=[...(next.waitlist_holds||[]),...(next.waitlist||[])].some(w=>w.instrument_id===state.instrument&&ts<Date.parse(w.end)&&ts+HOUR>Date.parse(w.start)&&(w.status==='offered'&&Date.parse(w.expires_at)>now||w.status==='requested'&&Date.parse(w.hold_until)>now));
-    const closed=held||target.sunday_opening!==null&&afmOpening(next,next.me,ts,state.instrument)>now;
-    if(closed||taken.some(b=>ts<Date.parse(b.end)&&ts+HOUR>Date.parse(b.start))){
+    // Match the calendar and the booking endpoint, including other labs'
+    // pending waitlist holds, early occupancy and setup/cleanup buffers.
+    let blocked=mine.some(b=>ts<Date.parse(b.end)&&ts+HOUR>Date.parse(b.start));
+    if(!blocked)try{
+     validateSlot(next,next.me,new Date(ts).toISOString(),new Date(ts+HOUR).toISOString(),now,undefined,false,state.instrument);
+    }catch(error){
+     blocked=['overlap','waitlist_hold','buffer_conflict','accessory_conflict','maintenance_window','afm_not_open','invalid_time'].includes(error.message);
+    }
+    if(blocked){
      state.selected.delete(ts);
      if(state.anchor===ts)state.anchor=null;
     }

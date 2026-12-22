@@ -1,3 +1,4 @@
+import {isAfmAttendance} from './attendance.js';
 import {recordSamples} from './billing.js';
 import {qualifiedOperator,enabled,certificationValid,validatePlanningSlot,reserveRequiredAccessories} from './planning-core.js';
 import {validTimestamp} from './dates.js';
@@ -27,6 +28,24 @@ function validateAttendanceTimes(start,end,now){
  if(start&&end){
   const duration=Date.parse(end)-Date.parse(start);
   need(duration>=0&&duration<=24*3600000,'invalid_time');
+ }
+}
+// A released booking keeps its original scheduled end. Compare actual
+// attendance only, never the old reservation or unapproved requests.
+// A check-in with no departure yet may already start a live session.
+// For historical one-sided repairs, check the point now and the whole
+// interval when the missing side arrives. Adjacent intervals may touch.
+function checkAttendanceOverlap(d,b,start,end,now){
+ if(!isAfmAttendance(b)||!start)return;
+ const from=Date.parse(start);
+ const live=!end&&b.status==='booked'&&now<Date.parse(b.end);
+ const until=end?Date.parse(end):live?now+1:from+1;
+ if(until<=from)return;
+ for(const other of d.bookings){
+  if(other.id===b.id||!isAfmAttendance(other)||!other.checked_in_at)continue;
+  const s=Date.parse(other.checked_in_at);
+  const e=other.checked_out_at?Date.parse(other.checked_out_at):other.status==='checked_in'?Infinity:s+1;
+  need(!(s<e&&from<e&&until>s),'attendance_overlap');
  }
 }
 function attendanceInput(d,b,a,now){
@@ -60,7 +79,9 @@ function attendanceInput(d,b,a,now){
  if(kind==='both'){
   out.prior_start=b.checked_in_at||null;out.prior_end=b.checked_out_at||null;
  }
- validateAttendanceTimes(out.start||b.checked_in_at||pending[0]?.start,out.end||b.checked_out_at||pending[0]?.end,now);
+ const from=out.start||b.checked_in_at||pending[0]?.start,to=out.end||b.checked_out_at||pending[0]?.end;
+ validateAttendanceTimes(from,to,now);
+ checkAttendanceOverlap(d,b,from,to,now);
  return out;
 }
 function approveAttendance(d,b,x,now){
@@ -74,6 +95,7 @@ function approveAttendance(d,b,x,now){
  if(proposed(x,'checkin'))need(start,'invalid_time');
  if(proposed(x,'checkout'))need(end,'invalid_time');
  validateAttendanceTimes(start,end,now);
+ checkAttendanceOverlap(d,b,start,end,now);
  x.before=structuredClone(b);
  const i=find(d.instruments,b.instrument_id);
  if(proposed(x,'checkin'))b.checked_in_at=start;

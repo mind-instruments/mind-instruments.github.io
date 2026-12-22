@@ -1,7 +1,7 @@
 import {billingRule,recordSamples} from './billing.js';
 import {autoReleaseAt} from './attendance.js';
 import {includeHistoricalProbes} from './archive-history.js';
-import {HOUR,DAY,need,clean,uid,time,day,validDay,enabled,mayCertify,currentWaitlistEntry,managesLab,managesInstrument,find,overlaps,committed,defaults,policyFor,bufferWindow,certificationValid,qualifiedOperator,notice,bookingReviewers,notifyManagers,bookingExtras,personalConflicts,costRows,afterPlanningMutation,operatorRequestCurrent,closeObsoleteOperatorRequests,reserveRequiredAccessories} from './planning-core.js';
+import {HOUR,DAY,need,clean,uid,time,day,validDay,enabled,mayCertify,currentWaitlistEntry,managesLab,managesInstrument,find,overlaps,committed,defaults,policyFor,bufferWindow,holdWindow,reservedDuring,certificationValid,qualifiedOperator,notice,bookingReviewers,notifyManagers,bookingExtras,personalConflicts,costRows,afterPlanningMutation,operatorRequestCurrent,closeObsoleteOperatorRequests,reserveRequiredAccessories} from './planning-core.js';
 import {parseImport} from './planning-import.js';
 const stamp=now=>new Date(now).toISOString();
 const future=b=>['pending','booked'].includes(b.status);
@@ -133,12 +133,20 @@ function advanceWaitlist(d,now,validateSlot,rows,before){
  }
 }
 
+// A release can also free an adjacent hour previously blocked by setup,
+// actual early arrival or cleanup. Match the pre-release occupied interval.
+function affectsWaitlist(d,x,w){
+ if(x.instrument_id!==w.instrument_id)return false;
+ if(overlaps(x.start,x.end,w.start,w.end))return true;
+ const slot=holdWindow(d,w);
+ return x.released_from?reservedDuring(d,{...x,status:'checked_in'},...slot):overlaps(...holdWindow(d,x),...slot);
+}
 // Restrict immediate reconciliation to the released interval(s). A command
 // affecting one resource must not advance another instrument's unrelated queue.
 export function refreshWaitlist(d,now,validateSlot,affected,before){
  if(!affected.length)return;
  const rows=d.waitlist.filter(w=>['waiting','offered','requested'].includes(w.status)&&
-  affected.some(x=>x.instrument_id===w.instrument_id&&overlaps(x.start,x.end,w.start,w.end)));
+  affected.some(x=>affectsWaitlist(d,x,w)));
  advanceWaitlist(d,now,validateSlot,rows,before);
 }
 export function reviewWaitlistEligibility(before,d,now,validateSlot,userIds,instrumentId){
@@ -148,9 +156,10 @@ export function reviewWaitlistEligibility(before,d,now,validateSlot,userIds,inst
  refreshWaitlist(d,now,validateSlot,affected,before);
 }
 export function reviewExpiredHolds(d,now,validateSlot,slot){
- const due=d.waitlist.filter(w=>w.instrument_id===slot.instrument_id&&overlaps(w.start,w.end,slot.start,slot.end)&&(
+ if(!Number.isFinite(time(slot.start))||!Number.isFinite(time(slot.end)))return;
+ const due=d.waitlist.filter(w=>w.instrument_id===slot.instrument_id&&(
   w.status==='offered'&&time(w.expires_at)<=now||
-  w.status==='requested'&&d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)<=now)));
+  w.status==='requested'&&d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)<=now))&&affectsWaitlist(d,slot,w));
  refreshWaitlist(d,now,validateSlot,due);
 }
 

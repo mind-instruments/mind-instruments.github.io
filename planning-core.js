@@ -89,6 +89,16 @@ export function bookingReviewers(d,b,now){
 }
 export function notice(d,userId,kind,key,message,now,extra={}){if(d.notices.some(x=>x.key===key&&x.user_id===userId&&x.kind===kind))return;const u=d.users.find(x=>x.id===userId);if(!u)return;d.notices.push({id:uid(),user_id:userId,lab_id:u.lab_id,kind,key,message,created_at:new Date(now).toISOString(),...extra});}
 export function notifyManagers(d,lab,kind,key,message,now){for(const u of d.users.filter(u=>enabled(u,now)&&managesLab(u,lab)))notice(d,u.id,kind,key,message,now);}
+// Once an offer becomes a pending booking, its preparation and cleanup
+// minutes are frozen with that booking, even if the instrument policy changes.
+function holdTerms(d,w){
+ return (w.status==='requested'&&w.booking_id&&d.bookings.find(b=>b.id===w.booking_id))||w;
+}
+function projectHold(d,w,u){
+ const b=holdTerms(d,w);
+ return {before_minutes:b.before_minutes,after_minutes:b.after_minutes,hold_until:b.status==='pending'?b.approval_deadline||b.start:undefined,...(w.user_id===u.id?{booking_id:w.booking_id}:{})};
+}
+export function holdWindow(d,w){return bufferWindow(d,holdTerms(d,w));}
 export function bufferWindow(d,b){const p=policyFor(d,b.instrument_id);return [new Date(time(b.start)-(b.before_minutes??p.before_minutes)*60000).toISOString(),new Date(time(b.end)+(b.after_minutes??p.after_minutes)*60000).toISOString()];}
 // After an early checkout the reservation still retains its full original span.
 // Only the occupied time and the configured cleanup block future reservations.
@@ -129,7 +139,7 @@ export function validateEarlyArrival(d,b,now){
  need(!others.some(x=>x.instrument_id===id&&reservedDuring(d,x,start,end)),'buffer_conflict');
  const ids=new Set([...(policy.required_accessory_ids||[]),...(b.accessory_ids||[])]);
  if(ids.size)need(!others.some(x=>x.accessory_ids?.some(a=>ids.has(a))&&(x.status==='checked_in'||reservedDuring(d,x,start,end))),'accessory_conflict');
- need(!d.waitlist.some(w=>w.instrument_id===id&&overlaps(start,end,w.start,w.end)&&(
+ need(!d.waitlist.some(w=>w.instrument_id===id&&overlaps(start,end,...holdWindow(d,w))&&(
   w.status==='offered'&&time(w.expires_at)>now||
   w.status==='requested'&&d.bookings.some(x=>x.id===w.booking_id&&x.status==='pending'&&time(x.approval_deadline||x.start)>now)
  )),'waitlist_hold');
@@ -153,11 +163,11 @@ export function validatePlanningSlot(d,u,start,end,now,exclude,id,opts={}){
   const blockedBy=b=>reservedDuring(d,b,b.status==='completed'&&opts.skipApproval&&current?Math.max(now,time(s)):s,e);
   need(!d.bookings.some(b=>b.id!==exclude&&b.instrument_id===id&&blockedBy(b)),'buffer_conflict');
   need(![...d.waitlist,...(d.waitlist_holds||[])].some(w=>{
-   if(w.instrument_id!==id||!overlaps(start,end,w.start,w.end))return false;
+   if(w.instrument_id!==id||!['offered','requested'].includes(w.status)||!overlaps(s,e,...holdWindow(d,w)))return false;
    // Only the internal accept_waitlist path passes the matching id. A direct
    // booking, even by the invitee, must not create a second active claim.
    if(w.status==='offered')return time(w.expires_at)>now&&!(opts.acceptingWaitlist&&w.id===opts.acceptingWaitlist&&w.user_id===u.id);
-   return w.status==='requested'&&w.user_id!==u.id&&(time(w.hold_until)>now||
+   return w.status==='requested'&&!(exclude&&w.booking_id===exclude)&&(time(w.hold_until)>now||
     d.bookings.some(b=>b.id===w.booking_id&&b.status==='pending'&&time(b.approval_deadline||b.start)>now));
   }),'waitlist_hold');
   const ids=[...new Set([...(p.required_accessory_ids||[]),...(a.accessory_ids||[])])];need(ids.length<=30,'invalid_input');
@@ -195,10 +205,17 @@ export function afterPlanningMutation(before,d,action,u,now){
 
  for(const b of d.bookings){const old=previous.get(b.id),prev=old&&quotaCounted(old)?monthHours(old.start,old.end):{},next=quotaCounted(b)?monthHours(b.start,b.end):{};for(const month of new Set([...Object.keys(prev),...Object.keys(next)])){const delta=(next[month]||0)-(prev[month]||0);if(delta)d.quota_movements.push({id:uid(),booking_id:b.id,user_id:b.user_id,lab_id:b.lab_id,instrument_id:b.instrument_id,month,hours:delta,action,actor_id:u?.id||'system',created_at:stamp});}}
 }
-// Completed AFM sessions with early attendance use the same locked
-// terms as the lab statement. Never bill a second time for the freed hours.
+// New AFM bookings with a locked rate, early releases, corrected attendance
+// and unverified overtime follow the statement. Keep the separate estimate
+// for unchanged legacy sessions and unclassified regular use.
 export function usesAttendanceCharge(b){
- return !!b.released_from||b.checkin_before_minutes!=null&&time(b.checked_in_at)<time(b.start);
+ if(b.released_from)return true;
+ if(!isAfmAttendance(b))return false;
+ const out=time(b.checked_out_at),end=time(b.end);
+ const current=b.checkin_before_minutes!=null;
+ return (current&&time(b.checked_in_at)<time(b.start))||
+  (!!b.billing&&(out>end||(b.attendance_corrected&&out<end)))||
+  (b.billing?.price!=null&&(current||!!b.attendance_corrected));
 }
 export function costRows(d,u){return d.bookings.filter(b=>!b.private&&(b.user_id===u.id||enabled(u)&&managesLab(u,b.lab_id))&&['completed','no_show'].includes(b.status)).map(b=>{const base=b.status==='no_show'?b.penalty_amount:usesAttendanceCharge(b)?billingRow(b).amount:(b.hourly_rate==null?null:Math.round(b.hourly_rate*(time(b.end)-time(b.start))/HOUR*100)/100),adjustments=d.cost_adjustments.filter(x=>x.booking_id===b.id),adjustment=adjustments.reduce((s,x)=>s+x.amount,0);return {id:b.id,user_id:b.user_id,lab_id:b.lab_id,instrument_id:b.instrument_id,project_code:b.project_code||'',start:b.start,end:b.end,base,adjustment,total:base==null?null:base+adjustment,held:d.cost_disputes.some(x=>x.booking_id===b.id&&x.status==='open')};});}
 // Resolve live queue entries from current membership, including pre-change records.
@@ -217,5 +234,5 @@ export function planningSnapshot(d,u,now=Date.now()){
   return q.scope==='user'&&q.lab_id===u.lab_id&&people.get(q.subject_id)?.lab_id===u.lab_id&&
    (q.subject_id===u.id||enabled(u,now)&&managesLab(u,u.lab_id));
  });
- return {booking_policies:d.booking_policies,accessories:d.accessories,date_exceptions:d.date_exceptions,maintenance_windows:d.maintenance_windows.map(w=>staff(w)?w:({id:w.id,instrument_id:w.instrument_id,start:w.start,end:w.end,status:w.status,reason:w.reason})),booking_series:d.booking_series.filter(own),waitlist,waitlist_holds:d.waitlist.filter(w=>['offered','requested'].includes(w.status)).map(w=>({instrument_id:w.instrument_id,start:w.start,end:w.end,user_id:w.user_id===u.id?u.id:null,status:w.status,expires_at:w.expires_at,hold_until:d.bookings.find(b=>b.id===w.booking_id&&b.status==='pending')?.approval_deadline})),quotas,quota_movements:d.quota_movements.filter(own),projects:d.projects.filter(p=>enabled(u,now)&&(u.role==='system_admin'||p.lab_id===u.lab_id)),booking_exceptions:d.booking_exceptions.filter(own),approval_delegations:d.approval_delegations.filter(own),delegated_bookings:d.bookings.filter(b=>b.status==='pending'&&delegated(b)).map(b=>reviewRow(d,u,b)),operator_requests:d.operator_requests.filter(x=>own(x)||x.to_id===u.id||staff(x)).map(r=>({...r,outdated:r.status==='pending'&&!operatorRequestCurrent(r,d.bookings.find(b=>b.id===r.booking_id),now)})),training_sessions:d.training_sessions.filter(s=>s.status!=='pending'||staff(s)||s.instructor_id===u.id).map(x=>staff(x)||enabled(u,now)&&x.instructor_id===u.id?x:{...x,attendees:x.attendees.filter(a=>a.user_id===u.id),enrolled_count:x.attendees.filter(a=>a.status!=='cancelled').length}),cost_disputes:d.cost_disputes.filter(own),cost_adjustments:d.cost_adjustments.filter(own),cost_rows:costRows(d,u),archives:d.archives.filter(x=>enabled(u,now)&&managesLab(u,x.lab_id)).map(({payload,...a})=>a),notices:d.notices.filter(x=>x.user_id===u.id&&(x.kind!=='approval_due'||d.bookings.some(b=>b.id===x.key&&b.status==='pending'&&delegated(b)))).slice(-150)};
+ return {booking_policies:d.booking_policies,accessories:d.accessories,date_exceptions:d.date_exceptions,maintenance_windows:d.maintenance_windows.map(w=>staff(w)?w:({id:w.id,instrument_id:w.instrument_id,start:w.start,end:w.end,status:w.status,reason:w.reason})),booking_series:d.booking_series.filter(own),waitlist,waitlist_holds:d.waitlist.filter(w=>['offered','requested'].includes(w.status)).map(w=>({instrument_id:w.instrument_id,start:w.start,end:w.end,user_id:w.user_id===u.id?u.id:null,status:w.status,expires_at:w.expires_at,...(w.status==='requested'?projectHold(d,w,u):{})})),quotas,quota_movements:d.quota_movements.filter(own),projects:d.projects.filter(p=>enabled(u,now)&&(u.role==='system_admin'||p.lab_id===u.lab_id)),booking_exceptions:d.booking_exceptions.filter(own),approval_delegations:d.approval_delegations.filter(own),delegated_bookings:d.bookings.filter(b=>b.status==='pending'&&delegated(b)).map(b=>reviewRow(d,u,b)),operator_requests:d.operator_requests.filter(x=>own(x)||x.to_id===u.id||staff(x)).map(r=>({...r,outdated:r.status==='pending'&&!operatorRequestCurrent(r,d.bookings.find(b=>b.id===r.booking_id),now)})),training_sessions:d.training_sessions.filter(s=>s.status!=='pending'||staff(s)||s.instructor_id===u.id).map(x=>staff(x)||enabled(u,now)&&x.instructor_id===u.id?x:{...x,attendees:x.attendees.filter(a=>a.user_id===u.id),enrolled_count:x.attendees.filter(a=>a.status!=='cancelled').length}),cost_disputes:d.cost_disputes.filter(own),cost_adjustments:d.cost_adjustments.filter(own),cost_rows:costRows(d,u),archives:d.archives.filter(x=>enabled(u,now)&&managesLab(u,x.lab_id)).map(({payload,...a})=>a),notices:d.notices.filter(x=>x.user_id===u.id&&(x.kind!=='approval_due'||d.bookings.some(b=>b.id===x.key&&b.status==='pending'&&delegated(b)))).slice(-150)};
 }

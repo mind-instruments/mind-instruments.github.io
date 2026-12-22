@@ -256,6 +256,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
    const usage=d.usages.at(-1);
    lockProbeCharge(d,find(d.probes,usage.probe_id),find(d.users,usage.user_id),usage);
   }
+  if(action==='confirm_instrument_release'&&workflow)closeAttendanceRequests(d,workflow,'checkout',stamp);
   if(action==='approve_attendance'&&workflow){
     const b=d.bookings.find(x=>x.id===workflow.booking_id);
     if(b?.status==='completed'&&isAfmAttendance(b)&&!b.released_from&&now<Date.parse(b.end)&&Date.parse(b.checked_out_at)<=now){
