@@ -8,10 +8,10 @@ import {refreshPendingProbeQuotes,updateProbePrice,projectProbeFees,lockProbeCha
 import {priced,feeCategories,pricingCommand} from './pricing.js';
 import {importHistory} from './history-import.js';
 import {validTimestamp} from './dates.js';
-import {notice,validatePlanningSlot,operatorLevel,operatorAuthorized,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,reviewCandidates,reviewRow,requireBookingReviewers,certificationValid,reserveRequiredAccessories} from './planning-core.js';
+import {notice,validateEarlyArrival,releaseBufferUntil,validatePlanningSlot,operatorLevel,operatorAuthorized,bookingExtras,assertAcknowledged,planningSnapshot,afterPlanningMutation,dateException,mayCertify,canApprove,reviewCandidates,reviewRow,requireBookingReviewers,certificationValid,reserveRequiredAccessories} from './planning-core.js';
 import {applyPlanning,previewPlanning,reconcilePlanning,refreshWaitlist,reviewWaitlistEligibility,reviewExpiredHolds} from './planning-actions.js';
 import {applyHandover,handoverSnapshot,historyAccess,bookingAccount} from './handover.js';
-import {attendanceRevision,attendanceTimes,attendanceSettings} from './attendance.js';
+import {attendanceRevision,attendanceTimes,attendanceSettings,isAfmAttendance} from './attendance.js';
 import {applyWorkflow, slotsFor,closeAttendanceRequests} from './workflows.js';
 import {visibleProbeModels} from './probe-models.js';
 import { DEFAULT_INSTRUMENT, defaultInstrument, upgradeData, resourceId, instrumentFor, instrumentAdmin, instrumentAccess, usesPreferences, bookingEpoch, bookingTargetId, configureInstrument, openingPolicy, openingStage, openingDayOffset, validatedOpeningPolicy, instrumentView, certificationLevels, certificationFor, qualification, bookingMethod, currentBookingCertification } from './resources.js';
@@ -154,7 +154,10 @@ export function snapshot(d, id, calendarMode = 'simulated') {
     people: d.users.filter(x => reviewing.has(x.id) || u.lab_id && x.lab_id === u.lab_id || system(x) || d.bookings.some(b => b.user_id === id && b.responsible_id === x.id)).map(({ id, name }) => ({ id, name })),
     ...inventory,...stockProjection(d,u),...bulletinProjection(d,u),
     // Occupancy is shared. Private fields and identities are not.
-    bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => historyAccess(d,u,'bookings',b.id) ? b : ownOrManaged(b) ? bookingView(u,b) : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true }),
+    bookings: d.bookings.filter(b => historyAccess(d,u,'bookings',b.id)||ownOrManaged(b) || (active(u) && ['booked', 'checked_in', 'pending', 'completed'].includes(b.status))).map(b => historyAccess(d,u,'bookings',b.id) ? b : ownOrManaged(b) ? bookingView(u,b) : { id: b.id, instrument_id:resourceId(b), start: b.start, end: b.end, status: b.status, before_minutes:b.before_minutes,after_minutes:b.after_minutes,accessory_ids:b.accessory_ids||[],private: true,
+       ...(b.released_from?{released_from:new Date(Math.ceil(Date.parse(b.released_from)/HOUR)*HOUR).toISOString()}:{}),
+       ...(b.status==='completed'&&releaseBufferUntil(d,b)?{buffer_until:releaseBufferUntil(d,b)}:{}),
+       ...(b.status==='checked_in'&&b.checked_in_at&&isAfmAttendance(b)&&Date.parse(b.checked_in_at)<Date.parse(b.start)?{occupied_from:new Date(Math.floor(Date.parse(b.checked_in_at)/HOUR)*HOUR).toISOString()}:{} ) }),
     // A filtered inventory must not leak hidden probes through pending requests.
     purchases: d.purchases.filter(ownOrManaged), extensions: d.extensions.filter(ownOrManaged),
     usages: d.usages.filter(x => x.user_id === id || (active(u) && labAccess(u, x.lab_id ?? d.probes.find(p=>p.id===x.probe_id)?.lab_id))),
@@ -253,6 +256,13 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
    const usage=d.usages.at(-1);
    lockProbeCharge(d,find(d.probes,usage.probe_id),find(d.users,usage.user_id),usage);
   }
+  if(action==='approve_attendance'&&workflow){
+    const b=d.bookings.find(x=>x.id===workflow.booking_id);
+    if(b?.status==='completed'&&isAfmAttendance(b)&&!b.released_from&&now<Date.parse(b.end)&&Date.parse(b.checked_out_at)<=now){
+     b.released_from=b.checked_out_at;
+     refreshWaitlist(d,now,validateSlot,[b]);
+    }
+  }
   if(workflow){afterPlanningMutation(source,d,action,u,now);d.audit.unshift({id:uid(),action,entity_id:workflow.id,...(action==='certification_validity'?{instrument_id:workflow.after.instrument_id}:{}),actor_id:u.id,user_id:workflow.user_id||u.id,lab_id:workflow.lab_id||u.lab_id,created_at:stamp,detail:{args:{...a,model_photo:undefined,new_model:a.new_model?{name:a.new_model.name}:undefined,stock_stamp:undefined}}});return {data:d,result:structuredClone(workflow)};}
   switch (action) {
     case 'create_bookings': {
@@ -281,7 +291,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     case 'approve_booking': { entity = booking(); subject = find(d.users, entity.user_id); approveBooking(entity); notifyApproval(d,entity,now); break; }
     case 'reject_booking': { entity = booking(); subject = find(d.users, entity.user_id); need(canApprove(d,u,entity,now) && entity.status === 'pending', 'forbidden'); need(text(a.reason), 'reason_required'); Object.assign(entity, { status: 'rejected', calendar_status: 'not_required', reason: text(a.reason), reviewed_by: u.id, reviewed_at: stamp }); break; }
     case 'cancel_booking': { entity = booking(); subject = find(d.users, entity.user_id); need(ownerOrManager(entity) && ['booked', 'pending'].includes(entity.status), 'forbidden'); need(now < +new Date(entity.start) || active(u, now) && manager(u), 'already_started'); const synced = entity.status === 'booked'; Object.assign(entity, { status: 'cancelled', cancelled_at: stamp, cancelled_by: u.id }); if (synced) queueCalendar(d, entity, calendarMode, stamp); else entity.calendar_status = 'not_required'; for (const x of d.extensions.filter(x => x.booking_id === entity.id && x.status === 'pending')) x.status = 'cancelled'; break; }
-    case 'checkin_booking': { entity = booking(); subject = find(d.users, entity.user_id);need((entity.booking_method||bookingMethod(d,subject.id,resourceId(entity)))!=='assisted'||entity.operator_id,'operator_required'); need((entity.operator_id||entity.user_id) === u.id && entity.status === 'booked', 'forbidden'); need(instrumentFor(d,resourceId(entity)).status==='available','instrument_unavailable');need(qualification(d,u.id,resourceId(entity))!=='none','instrument_access');need(certificationValid(certificationFor(d,u.id,resourceId(entity)),new Date(now).toISOString()),'certification_expired');need(!d.bookings.some(b=>b.id!==entity.id&&resourceId(b)===resourceId(entity)&&b.status==='checked_in'),'previous_session_running');validatePlanningSlot(d,subject,entity.start,entity.end,now,entity.id,resourceId(entity),{skipApproval:true});if(!entity.pld_week)validateUse(d,subject,entity.start,entity.end,now,resourceId(entity),true);checkMethod(entity);const {inFrom,inUntil}=attendanceTimes(d,entity);need(now>=inFrom&&now<inUntil,'checkin_window');need(!entity.checked_in_at&&!entity.checked_out_at,'stale_request');closeAttendanceRequests(d,entity,'checkin',stamp); reserveRequiredAccessories(d,entity);Object.assign(entity, { status: 'checked_in', checked_in_at: stamp, checked_in_by:u.id }); break; }
+    case 'checkin_booking': { entity = booking(); subject = find(d.users, entity.user_id);need((entity.booking_method||bookingMethod(d,subject.id,resourceId(entity)))!=='assisted'||entity.operator_id,'operator_required'); need((entity.operator_id||entity.user_id) === u.id && entity.status === 'booked', 'forbidden'); need(instrumentFor(d,resourceId(entity)).status==='available','instrument_unavailable');need(qualification(d,u.id,resourceId(entity))!=='none','instrument_access');need(certificationValid(certificationFor(d,u.id,resourceId(entity)),new Date(now).toISOString()),'certification_expired');need(!d.bookings.some(b=>b.id!==entity.id&&resourceId(b)===resourceId(entity)&&b.status==='checked_in'),'previous_session_running');validatePlanningSlot(d,subject,entity.start,entity.end,now,entity.id,resourceId(entity),{skipApproval:true});if(!entity.pld_week)validateUse(d,subject,entity.start,entity.end,now,resourceId(entity),true);checkMethod(entity);const {inFrom,inUntil}=attendanceTimes(d,entity);need(now>=inFrom&&now<inUntil,'checkin_window');if(isAfmAttendance(entity)&&now<Date.parse(entity.start))validateEarlyArrival(d,entity,now);need(!entity.checked_in_at&&!entity.checked_out_at,'stale_request');closeAttendanceRequests(d,entity,'checkin',stamp); reserveRequiredAccessories(d,entity);Object.assign(entity, { status: 'checked_in', checked_in_at: stamp, checked_in_by:u.id }); break; }
     case 'checkout_booking': {
       entity=booking();subject=find(d.users,entity.user_id);need((entity.operator_id||entity.user_id)===u.id&&entity.status==='checked_in','forbidden');
       const {outFrom,outUntil}=attendanceTimes(d,entity);need(now>=outFrom&&now<outUntil,'checkout_window');
@@ -291,6 +301,10 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       need(!entity.checked_out_at&&now>=Date.parse(entity.checked_in_at),'stale_request');closeAttendanceRequests(d,entity,'checkout',stamp);
       if(entity.billing?.method==='sample')recordSamples(entity,a.sample_count,true);
       Object.assign(entity,{status:'completed',checked_out_at:stamp,checked_out_by:u.id,notes:text(a.notes,5000),instrument_status:{...status},usage_mode:{...mode}});
+      if(isAfmAttendance(entity)&&now<Date.parse(entity.end)){
+       entity.released_from=stamp;
+       detail={start:entity.start,end:entity.end,checked_in_at:entity.checked_in_at,checked_out_at:stamp,released_from:stamp};
+      }
       if(status.blocks_booking){instrument.status='maintenance';instrument.issue_booking_id=entity.id;}
       for(const x of d.extensions.filter(x=>x.booking_id===entity.id&&x.status==='pending'))x.status='cancelled';break;
     }
@@ -375,7 +389,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
       return {data:d,result:results};
     }
     case 'save_instrument': {
-      const current=a.id?find(d.instruments,a.id):null;const item=configureInstrument(d,u,a,current,now);Object.assign(item,attendanceSettings(a,current));if(current){detail.before=structuredClone(current);Object.assign(current,item);entity=current;}else{d.instruments.push(item);entity=item;}detail.after=structuredClone(item);
+      const current=a.id?find(d.instruments,a.id):null;const item=configureInstrument(d,u,a,current,now);Object.assign(item,attendanceSettings(a,current,system(u)));if(current){detail.before=structuredClone(current);Object.assign(current,item);entity=current;}else{d.instruments.push(item);entity=item;}detail.after=structuredClone(item);
       if(current&&detail.before.booking_mode!==item.booking_mode&&usesPreferences(item))reconcilePld(d,now,item.id);
       break;
     }
@@ -497,6 +511,7 @@ export function command(source, actorId, action, a = {}, { now = Date.now(), cal
     default: fail('unknown_action');
   }
   afterPlanningMutation(source,d,action,u,now);
+  if(action==='checkout_booking'&&entity.released_from)refreshWaitlist(d,now,validateSlot,[entity]);
   if(['cancel_booking','reject_booking'].includes(action)){
     if(entity.pld_week)reconcilePld(d,now,resourceId(entity));
     refreshWaitlist(d,now,validateSlot,[entity]);

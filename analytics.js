@@ -1,6 +1,7 @@
 import {probeCharges} from './probe-prices.js';
 import {labStatement} from './payables.js';
-import {bufferWindow,dateException,overlaps} from './planning-core.js';
+import {billingRow} from './billing.js';
+import {reservedDuring,usesAttendanceCharge,dateException,overlaps} from './planning-core.js';
 import {resourceId} from './resources.js';
 const HOUR=3600000,DAY=24*HOUR;
 const dayOf=time=>new Date(+new Date(time)+8*HOUR).toISOString().slice(0,10);
@@ -75,7 +76,9 @@ export function analyze(data,actorId,filters={},now=Date.now()){
  for(const b of ownBookings){
    if(b.status==='completed'&&inPeriod(b.checked_out_at||b.end)){
      completed++;if(!validTime(b.checked_in_at)||!validTime(b.checked_out_at))missingAttendance++;
-     if(num(b.hourly_rate)){daily.get(dayOf(b.checked_out_at||b.end)).instrumentRevenue+=Math.max(0,Date.parse(b.end)-Date.parse(b.start))/HOUR*b.hourly_rate;}else missingRate++;
+     const fee=usesAttendanceCharge(b)?billingRow(b).amount:
+      num(b.hourly_rate)?Math.max(0,Date.parse(b.end)-Date.parse(b.start))/HOUR*b.hourly_rate:null;
+     if(num(fee))daily.get(dayOf(b.checked_out_at||b.end)).instrumentRevenue+=fee;else missingRate++;
    }
    if(b.status==='no_show'&&inPeriod(b.start)){if(num(b.penalty_amount))daily.get(dayOf(b.start)).noShowRevenue+=b.penalty_amount;else missingRate++;}
  }
@@ -84,8 +87,8 @@ export function analyze(data,actorId,filters={},now=Date.now()){
  for(const p of purchases){if(num(p.price))daily.get(dayOf(p.approved_at)).consumableRevenue+=p.price;else missingPurchasePrice++;}
  // Capacity uses the current opening policy, never fabricated maintenance history.
  const future=Array.from({length:7},(_,n)=>({day:addDay(today,n),slots:Array.from({length:24},(_,hour)=>({hour,capacity:0,free:0}))}));
- for(const i of instruments){if(i.status!=='available')continue;const r=currentRules(data,i,lab),bookings=allBookings.filter(b=>resourceId(b)===i.id&&['booked','checked_in'].includes(b.status));
-   for(const day of future)for(const slot of day.slots){const s=midnight(day.day)+slot.hour*HOUR;const exception=dateException(data,i.id,new Date(s).toISOString()),open=exception?exception.kind==='open'&&slot.hour>=exception.start_hour&&slot.hour<exception.end_hour:openHour(r,s);if(s<=now||!open||(data.maintenance_windows||[]).some(w=>w.instrument_id===i.id&&w.status==='active'&&overlaps(new Date(s).toISOString(),new Date(s+HOUR).toISOString(),w.start,w.end)))continue;slot.capacity++;if(bookings.some(b=>b.status==='checked_in'&&Date.parse(b.end)<now)){slot.uncertain=true;continue;}if(!bookings.some(b=>{const [start,end]=bufferWindow(data,b);return Date.parse(start)<s+HOUR&&Date.parse(end)>s;}))slot.free++;}
+ for(const i of instruments){if(i.status!=='available')continue;const r=currentRules(data,i,lab),bookings=allBookings.filter(b=>resourceId(b)===i.id&&(['booked','checked_in'].includes(b.status)||b.status==='completed'&&(b.released_from||b.after_minutes)));
+   for(const day of future)for(const slot of day.slots){const s=midnight(day.day)+slot.hour*HOUR;const exception=dateException(data,i.id,new Date(s).toISOString()),open=exception?exception.kind==='open'&&slot.hour>=exception.start_hour&&slot.hour<exception.end_hour:openHour(r,s);if(s<=now||!open||(data.maintenance_windows||[]).some(w=>w.instrument_id===i.id&&w.status==='active'&&overlaps(new Date(s).toISOString(),new Date(s+HOUR).toISOString(),w.start,w.end)))continue;slot.capacity++;if(bookings.some(b=>b.status==='checked_in'&&Date.parse(b.end)<now)){slot.uncertain=true;continue;}if(!bookings.some(b=>reservedDuring(data,b,s,s+HOUR)))slot.free++;}
  }
  const groups=new Map(),probeMap=new Map(data.probes.map(p=>[p.id,p])),firstUse=new Map();
  for(const usage of data.usages){if(!usage.correction_reason&&validTime(usage.taken_at)&&Date.parse(usage.taken_at)<=now&&(!firstUse.has(usage.probe_id)||Date.parse(usage.taken_at)<Date.parse(firstUse.get(usage.probe_id))))firstUse.set(usage.probe_id,usage.taken_at);}
