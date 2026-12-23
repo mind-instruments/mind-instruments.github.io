@@ -3,7 +3,55 @@
 import {enabled,certificationValid} from './planning-core.js';
 import {validTimestamp} from './dates.js';
 
-const actions=new Set(['save_campaign','preview_campaign','test_campaign','send_campaign','retry_campaign','save_bulletin','unpublish_bulletin']);
+// Templates contain text only. Private text belongs to the author; shared
+// text is managed by system administrators and is available to other managers.
+const templateActions=['save_campaign_template','delete_campaign_template'];
+const levels=['assisted','basic','advanced'];
+function templateFields(a){
+ need(typeof a.name==='string'&&a.name.trim()&&a.name.length<=60&&!/[\x00-\x1f\x7f]/.test(a.name));
+ need(a.shared===undefined||typeof a.shared==='boolean');
+ return {name:a.name.trim(),...textFields(a),shared:a.shared===true};
+}
+function canEditTemplate(t,u){
+ return t.shared?u.role==='system_admin':t.author_id===u.id;
+}
+function editTemplate(d,u,action,a,at){
+ const list=d.campaign_templates??=[];
+ let item;
+ const remove=action==='delete_campaign_template';
+ if(a.id!=null||remove){
+  item=list.find(t=>t.id===a.id);
+  need(item&&canEditTemplate(item,u),'forbidden');
+  need(item.revision===a.revision,'stale_request');
+ }else{
+  item={id:uid(),revision:0,author_id:u.id,created_at:at};
+  list.push(item);
+ }
+ if(remove)list.splice(list.indexOf(item),1);
+ else{
+  const fields=templateFields(a);
+  need(!fields.shared||u.role==='system_admin','forbidden');
+  // A different admin may update shared copy, not convert it to a private template.
+  need(!item.shared||fields.shared||item.author_id===u.id,'forbidden');
+  Object.assign(item,fields,{updated_by:u.id,updated_at:at,revision:item.revision+1});
+ }
+ d.audit.unshift({id:uid(),actor_id:u.id,user_id:u.id,lab_id:u.lab_id,action,entity_id:item.id,created_at:at,
+  detail:{shared:item.shared,revision:item.revision}});
+ return {id:item.id,revision:item.revision};
+}
+function validateTemplates(d){
+ if(d.campaign_templates===undefined)return;
+ need(Array.isArray(d.campaign_templates));
+ const users=new Set(d.users.map(x=>x.id)),seen=new Set();
+ for(const row of d.campaign_templates){
+  need(row&&typeof row.id==='string'&&row.id&&!seen.has(row.id));seen.add(row.id);
+  need(users.has(row.author_id)&&users.has(row.updated_by)&&typeof row.shared==='boolean');
+  need(validTimestamp(row.created_at)&&validTimestamp(row.updated_at)&&Number.isSafeInteger(row.revision)&&row.revision>0);
+  templateFields(row);
+ }
+}
+
+const actions=new Set([...templateActions,'save_campaign','preview_campaign','test_campaign','send_campaign','retry_campaign','save_bulletin','unpublish_bulletin']);
 export const bulletinAction=action=>actions.has(action);
 const need=(value,code='invalid_input')=>{if(!value)throw Error(code);};
 const uid=()=>crypto.randomUUID();
@@ -38,7 +86,17 @@ function targets(raw={}){
   need(b&&typeof b.instrument_id==='string'&&b.instrument_id&&validTimestamp(b.start)&&validTimestamp(b.end)&&Date.parse(b.start)<Date.parse(b.end));
   return {instrument_id:b.instrument_id,start:b.start,end:b.end};
  });
- return {all:!!raw.all,instrument_ids:ids(raw.instrument_ids),lab_ids:ids(raw.lab_ids),user_ids:ids(raw.user_ids),bookings};
+ const instrument_ids=ids(raw.instrument_ids),filters=raw.instrument_levels===undefined?[]:raw.instrument_levels;
+ need(Array.isArray(filters)&&filters.length<=instrument_ids.length);
+ const seen=new Set();
+ const instrument_levels=filters.map(row=>{
+  need(row&&instrument_ids.includes(row.instrument_id)&&!seen.has(row.instrument_id));
+  seen.add(row.instrument_id);
+  const chosen=ids(row.levels);
+  need(chosen.length>0&&chosen.every(level=>levels.includes(level)));
+  return {instrument_id:row.instrument_id,levels:levels.filter(level=>chosen.includes(level))};
+ });
+ return {all:!!raw.all,instrument_ids,instrument_levels,lab_ids:ids(raw.lab_ids),user_ids:ids(raw.user_ids),bookings};
 }
 
 // Eligibility is resolved on the server on preview, confirmation and dispatch.
@@ -48,7 +106,7 @@ function groups(d,u,now){
  const all=u.role==='system_admin';
  const instrument_ids=d.instruments.filter(i=>all||u.role==='instrument_manager'&&u.managed_instrument_ids?.includes(i.id)).map(i=>i.id);
  const lab_ids=d.labs.filter(l=>!l.deleted_at&&(all||u.role==='lab_manager'&&l.id===u.lab_id)).map(l=>l.id);
- return all||instrument_ids.length||lab_ids.length?{all,instrument_ids,lab_ids}:null;
+ return all||instrument_ids.length||lab_ids.length?{all,instrument_ids,lab_ids,instrument_levels:[...levels]}:null;
 }
 function scopeOf(u){
  return {role:u.role,lab_id:u.lab_id,unit_revision:u.unit_revision??0,instrument_ids:u.role==='instrument_manager'?[...u.managed_instrument_ids].sort():[]};
@@ -71,9 +129,13 @@ function people(d,g,now){
 }
 function audience(d,t,scope,now){
  const users=new Set(t.user_ids),selected=new Set();
+ // Match the level on the very same certification, never a role or a
+ // permission held on a different machine. Older campaigns selected all.
+ const rules=new Map((t.instrument_levels||[]).map(x=>[x.instrument_id,x.levels]));
  for(const cert of d.certifications){
   if(!certificationValid(cert,now))continue;
-  if(t.instrument_ids.includes(cert.instrument_id)||users.has(cert.user_id)&&scope.instrument_ids.includes(cert.instrument_id))selected.add(cert.user_id);
+  const byMachine=t.instrument_ids.includes(cert.instrument_id)&&(rules.get(cert.instrument_id)||levels).includes(cert.level);
+  if(byMachine||users.has(cert.user_id)&&scope.instrument_ids.includes(cert.instrument_id))selected.add(cert.user_id);
  }
  if(t.bookings.length)for(const b of d.bookings){
   if(['booked','checked_in','completed'].includes(b.status)&&t.bookings.some(w=>w.instrument_id===b.instrument_id&&
@@ -148,12 +210,15 @@ export function bulletinProjection(d,u,now=Date.now()){
  bulletins.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.published_at.localeCompare(a.published_at));
  if(!g)return {bulletins};
  const campaign_members=people(d,g,now).map(({id,name,lab_id})=>({id,name,lab_id}));
- return {bulletins,campaigns:campaigns.reverse(),campaign_groups:g,campaign_members};
+ const campaign_templates=(d.campaign_templates||[]).filter(t=>t.shared||t.author_id===u.id)
+  .map(({id,name,title,body,revision,shared,author_id})=>({id,name,title,body,revision,shared,editable:canEditTemplate({shared,author_id},u)}));
+ return {bulletins,campaigns:campaigns.reverse(),campaign_groups:g,campaign_members,campaign_templates};
 }
 export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
  const g=groups(d,u,now);
  need(g&&bulletinAction(action),'forbidden');
  const at=stamp(now);
+ if(templateActions.includes(action))return editTemplate(d,u,action,a,at);
  let c=d.campaigns?.find(x=>x.id===a.id);
  if(!c&&action==='save_campaign'&&!a.id){
   c={id:uid(),author_id:u.id,author_name:u.name,scope:scopeOf(u),created_at:at,revision:0,status:'draft',targets:targets()};
@@ -168,6 +233,8 @@ export function bulletinCommand(d,u,action,a,now,mailEnabled=false){
   need(c.status==='draft','stale_request');
   need(!['pending','sending'].includes(c.test?.status),'campaign_busy');
   need(['mail','board','both'].includes(a.mode));
+  // Older clients do not know about filters. Never let them widen a saved selection.
+  if(c.targets.instrument_levels?.some(x=>x.levels.length<levels.length))need(a.targets?.instrument_levels!==undefined,'stale_request');
   const t=targets(a.targets);
   need(allowed(g,t),'forbidden');
   const choices=new Set(people(d,g,now).map(x=>x.id));
@@ -290,6 +357,7 @@ export function settleCampaign(d,job,now,error=null){
 }
 
 export function validateCampaigns(d){
+ validateTemplates(d);
  if(d.campaigns===undefined)return;
  need(Array.isArray(d.campaigns));
  const users=new Set(d.users.map(x=>x.id)),labs=new Set(d.labs.map(x=>x.id)),instruments=new Set(d.instruments.map(x=>x.id));

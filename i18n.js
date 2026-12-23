@@ -94,6 +94,7 @@ Object.assign(errors,{
 });
 
 Object.assign(labels,{
+ save_campaign_template:['已儲存常用範本','Template saved'],delete_campaign_template:['已刪除範本','Template deleted'],
  save_campaign:['已儲存草稿','Draft saved'],preview_campaign:['已更新通知名單','Audience updated'],
  test_campaign:['已安排寄測試信給自己','Test email queued'],send_campaign:['已確認發布','Publication confirmed'],
  retry_campaign:['已安排重寄失敗項目','Failed emails queued for retry'],save_bulletin:['已儲存公告','Announcement saved'],

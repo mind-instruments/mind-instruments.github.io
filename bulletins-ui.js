@@ -10,6 +10,10 @@ const toISO=v=>{
 };
 const ref=row=>({id:row.id,revision:row.revision});
 const modes=t=>[['board',t('只貼布告欄','Board only')],['mail',t('只寄電子郵件','Email only')],['both',t('同步發布','Board and email')]];
+const qualificationLabels=t=>[['assisted',t('代工','Assisted only')],['basic',t('一般','Standard')],['advanced',t('進階','Advanced')]];
+const supportsLevels=groups=>['assisted','basic','advanced'].every(k=>groups?.instrument_levels?.includes(k));
+const selectedLevels=(targets,id)=>targets?.instrument_levels?.find(x=>x.instrument_id===id)?.levels;
+const restricted=targets=>targets?.instrument_levels?.some(x=>x.levels.length<3);
 const hasBoard=row=>row.mode!=='mail';
 const hasMail=row=>row.mode!=='board';
 const statusText=(t,s)=>({
@@ -45,7 +49,11 @@ export function createBulletinsUI(get){
   const {d,t,labname}=get(),machine=id=>d.instruments.find(x=>x.id===id)?.name||t('原儀器','Former instrument');
   return [
    targets.all?t('全體已核准且啟用的使用者','All approved active users'):'',
-   ...(targets.instrument_ids||[]).map(id=>machine(id)+' '+t('使用者','users')),
+   ...(targets.instrument_ids||[]).map(id=>{
+    const levels=selectedLevels(targets,id);
+    const selected=qualificationLabels(t).filter(([k])=>!levels||levels.includes(k)).map(([,label])=>label);
+    return machine(id)+' '+t('使用者','users')+' ('+selected.join(' / ')+')';
+   }),
    ...(targets.bookings||[]).map(x=>machine(x.instrument_id)+' '+t('預約者','bookers')+' · '+dateTime(x.start)+' – '+dateTime(x.end)),
    ...(targets.lab_ids||[]).map(id=>labname(id)),
    ...(targets.user_ids||[]).map(id=>d.campaign_members?.find(x=>x.id===id)?.name||t('原指定成員','Previously selected member'))
@@ -105,7 +113,8 @@ export function createBulletinsUI(get){
   const rows=(d.campaigns||[]).slice().sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
   const list=draft=>rows.filter(x=>(x.status==='draft')===draft).map(authorCard).join('');
   return head(t('公告與群發信件','Announcements and email'),t('我的草稿與發布紀錄','My drafts and publications'),
-    button(t('＋ 新增公告','＋ New announcement'),'campaign-new','',''))+
+    '<div class="bulletin-actions">'+button(t('＋ 新增公告','＋ New announcement'),'campaign-new','','')+
+    (d.campaign_groups.instrument_ids.length&&supportsLevels(d.campaign_groups)?button(t('群組發信','Group email'),'campaign-group-mail','','secondary'):'')+'</div>')+
    '<div class="bulletin-admin">'+panel(t('草稿','Drafts'),list(true)||empty(t('尚無草稿。','No drafts.')))+
    panel(t('發布紀錄','Publications'),list(false)||empty(t('尚無發布紀錄。','No publications.')),'',button(t('更新結果','Refresh results'),'refresh'))+'</div>';
  }
@@ -139,15 +148,61 @@ export function createBulletinsUI(get){
   return '<div class="bulletin-time" data-board-fields>'+tick('pinned','1',t('置頂','Pin to top'),row.pinned,esc)+
    field(t('下架時間（台北時間，選填）','Expires (Taipei time, optional)'),'<input type="datetime-local" name="expires_at" value="'+local(row.expires_at)+'">')+'</div>';
  }
- function audience(row){
+ function machines(row,quick){
+  const {d,t,esc}=get(),groups=d.campaign_groups,ids=groups.instrument_ids,a=row.targets||{};
+  if(!ids.length)return '';
+  if(!supportsLevels(groups))return '<p class="bulletin-warning">'+t('儀器權限篩選尚未就緒，請重新整理後再試。','Refresh before selecting instrument permissions.')+'</p>';
+  const labels=qualificationLabels(t);
+  const cards=ids.map(id=>{
+   const name=d.instruments.find(i=>i.id===id)?.name||id,chosen=a.instrument_ids?.includes(id),levels=selectedLevels(a,id);
+   return '<div class="bulletin-machine">'+tick('instrument_ids',id,name,chosen,esc)+
+    '<fieldset class="bulletin-levels"'+(chosen?'':' disabled hidden')+'>'+
+      '<legend>'+esc(name)+' · '+t('使用權限','User permissions')+'</legend>'+
+      '<div>'+tick('all_levels','1',t('全選','Select all'),false,esc)+
+      labels.map(([value,label])=>tick('instrument_level',value,label,!levels||levels.includes(value),esc)).join('')+'</div>'+
+      '<small class="bulletin-warning" role="alert" hidden>'+t('請至少勾選一種權限，或取消選取這台儀器。','Select at least one permission or uncheck this instrument.')+'</small></fieldset></div>';
+  }).join('');
+  return '<details class="bulletin-group" data-choices="instrument_ids"'+(quick||a.instrument_ids?.length?' open':'')+'>'+
+   '<summary>'+t('儀器使用者','Instrument users')+' <small data-count></small></summary>'+
+   '<p class="note">'+t('勾選儀器後，可分別選擇有效的使用權限。各台儀器預設全選。','Choose instruments, then select valid user permissions for each. All are selected by default.')+'</p>'+
+   (ids.length>6?'<input type="search" placeholder="'+t('搜尋儀器','Find instrument')+'" aria-label="'+t('搜尋儀器','Find instrument')+'">':'')+
+   '<div class="bulletin-machines">'+cards+'</div></details>';
+ }
+ function bindMachines(form){
+  const {t}=get(),boxes=form.querySelectorAll('.bulletin-machine');
+  const message=t('請至少勾選一種使用權限。','Select at least one permission.');
+  for(const card of boxes){
+   const parent=card.querySelector('[name=instrument_ids]'),panel=card.querySelector('fieldset');
+   const all=panel.querySelector('[name=all_levels]'),items=[...panel.querySelectorAll('[name=instrument_level]')];
+   function sync(){
+    const n=items.filter(x=>x.checked).length;
+    panel.hidden=panel.disabled=!parent.checked;
+    all.checked=n===items.length;all.indeterminate=n>0&&n<items.length;
+    panel.querySelector('.bulletin-warning').hidden=!!n;
+    all.setCustomValidity(n||!parent.checked?'':message);
+   }
+   all.addEventListener('change',()=>{for(const item of items)item.checked=all.checked;});
+   card.addEventListener('change',sync);
+   sync();
+  }
+  form.addEventListener('invalid',e=>{
+   if(!e.target.closest('.bulletin-machine'))return;
+   const g=e.target.closest('details');g.open=true;
+   const search=g.querySelector('[type=search]');
+   if(search){search.value='';search.dispatchEvent(new Event('input'));}
+  },true);
+ }
+ function audience(row,quick){
   const {d,esc,t,labname}=get(),groups=d.campaign_groups,a=row.targets||{};
   const list=(name,label,entries)=>!entries.length?'':'<details class="bulletin-group" data-choices="'+name+'"'+(a[name]?.length?' open':'')+'><summary>'+label+' <small data-count></small></summary>'+
     (entries.length>6?'<input type="search" placeholder="'+t('搜尋名稱','Search by name')+'" aria-label="'+label+'">':'')+
     '<div class="bulletin-list">'+entries.map(([id,title])=>tick(name,id,title,a[name]?.includes(id),esc)).join('')+'</div></details>';
+  if(quick)return '<fieldset class="bulletin-scope"><legend>'+t('收件對象','Recipients')+'</legend>'+machines(row,true)+
+   '<small class="note">'+t('同時符合多台儀器的使用者只收一封信。','Users matching multiple instruments receive one email.')+'</small></fieldset>';
   return '<fieldset class="bulletin-scope"><legend>'+t('通知對象','Audience')+'</legend>'+
-   '<p class="note">'+t('可複選。合併後每位使用者只計一次。','Combine groups. Each person is counted once.')+'</p>'+
+   '<p class="note">'+t('各組對象合併後去重。權限篩選只套用於儀器使用者，其他勾選對象會一併加入。','Groups are combined without duplicates. Permissions filter instrument users only. Other selected groups are included separately.')+'</p>'+
    (groups.all?tick('all','1',t('全體已核准且啟用的使用者','All approved active users'),a.all,esc):'')+
-   list('instrument_ids',t('儀器使用者','Instrument users'),groups.instrument_ids.map(id=>[id,d.instruments.find(i=>i.id===id)?.name||id]))+
+   machines(row,false)+
    (groups.instrument_ids.length?'<details class="bulletin-group" data-booking-audience'+(a.bookings?.length?' open':'')+'><summary>'+t('時段內的預約者','Bookers during a time range')+' <small data-range-count></small></summary>'+
     '<p class="note">'+t('台北時間，含與時段重疊的已核准、使用中及已完成預約。','Taipei time. Includes overlapping approved, in-use and completed bookings.')+'</p>'+
     '<div data-booking-list></div><button type="button" class="btn secondary small" data-add-range>'+t('＋ 新增時段','＋ Add time range')+'</button></details>':'')+
@@ -156,12 +211,18 @@ export function createBulletinsUI(get){
  }
  function bindAudience(form,row){
   const {d,t,options,field}=get();
+  bindMachines(form);
   for(const group of form.querySelectorAll('[data-choices]')){
    const counter=group.querySelector('[data-count]');
-   const update=()=>{const n=group.querySelectorAll(':checked').length;counter.textContent=n?' · '+n:'';};
+   const update=()=>{const n=group.querySelectorAll('input[name="'+group.dataset.choices+'"]:checked').length;counter.textContent=n?' · '+n:'';};
    group.addEventListener('change',update);update();
    const search=group.querySelector('[type=search]');
-   if(search)search.oninput=()=>{for(const x of group.querySelectorAll('label'))x.hidden=!x.textContent.toLowerCase().includes(search.value.trim().toLowerCase());};
+   if(search)search.oninput=()=>{
+    for(const x of group.querySelectorAll('.bulletin-list label,.bulletin-machine')){
+     const label=x.querySelector(':scope>.bulletin-check')||x;
+     x.hidden=!label.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+    }
+   };
   }
   const list=form.querySelector('[data-booking-list]');
   if(!list)return;
@@ -178,9 +239,18 @@ export function createBulletinsUI(get){
   for(const range of row.targets?.bookings||[])add(range);
   form.querySelector('[data-add-range]').onclick=()=>add({});
  }
- function readTargets(f){
+ function readTargets(f,form){
   const starts=f.getAll('range_start'),ends=f.getAll('range_end');
-  return {all:f.has('all'),instrument_ids:f.getAll('instrument_ids'),lab_ids:f.getAll('lab_ids'),user_ids:f.getAll('user_ids'),
+  const instrument_ids=f.getAll('instrument_ids'),instrument_levels=[];
+  for(const card of form.querySelectorAll('.bulletin-machine')){
+   const parent=card.querySelector('[name=instrument_ids]');
+   if(!parent.checked)continue;
+   const levels=[...card.querySelectorAll('[name=instrument_level]:checked')].map(x=>x.value);
+   if(!levels.length)throw Error('campaign_empty');
+   if(levels.length<3)instrument_levels.push({instrument_id:parent.value,levels});
+  }
+  if(instrument_ids.length&&!supportsLevels(get().d.campaign_groups))throw Error('stale_request');
+  return {all:f.has('all'),instrument_ids,instrument_levels,lab_ids:f.getAll('lab_ids'),user_ids:f.getAll('user_ids'),
    bookings:f.getAll('range_instrument').map((instrument_id,i)=>{
     const start=toISO(starts[i]),end=toISO(ends[i]);
     if(!start||!end||end<=start)throw Error('campaign_dates');
@@ -192,16 +262,120 @@ export function createBulletinsUI(get){
   if(expires_at&&Date.parse(expires_at)<=Date.now())throw Error('campaign_expired');
   return {title:f.get('title').trim(),body:f.get('body').trim(),pinned:board&&f.has('pinned'),expires_at};
  }
- function compose(row={}){
+ function templates(){
+  const {d,t,me,field,esc}=get();
+  if(!Array.isArray(d.campaign_templates))return '';
+  const action=(id,label)=>'<button type="button" class="btn secondary small" data-template="'+id+'">'+label+'</button>';
+  return '<section class="bulletin-templates">'+
+   field(t('常用信件範本','Message templates'),'<select name="template_id"></select>')+
+   '<div class="bulletin-actions">'+action('apply',t('套用範本','Apply template'))+action('new',t('另存為範本','Save as template'))+
+    action('update',t('更新範本','Update template'))+action('delete',t('刪除','Delete'))+'</div>'+
+   '<fieldset data-template-panel disabled hidden><p class="note" data-template-note></p><div data-template-fields>'+
+    field(t('範本名稱','Template name'),'<input name="template_name" maxlength="60">')+
+    (me().role==='system_admin'?tick('template_shared','1',t('分享給其他管理者','Share with other managers'),false,esc):'')+'</div>'+
+    '<div class="bulletin-actions">'+action('cancel',t('取消','Cancel'))+action('confirm','')+'</div>'+
+    '</fieldset><small role="status" data-template-status></small></section>';
+ }
+ function bindTemplates(form){
+  const root=form.querySelector('.bulletin-templates');
+  if(!root)return;
+  const {t,options,run,refresh,err}=get();
+  const btn=id=>root.querySelector('[data-template="'+id+'"]');
+  const getField=key=>form.elements.namedItem(key);
+  const input=getField('template_id'),name=getField('template_name'),share=getField('template_shared');
+  const title=getField('title'),body=getField('body'),panel=root.querySelector('[data-template-panel]');
+  const status=root.querySelector('[data-template-status]');
+  let list=[],active=null,busy=false;
+  const selected=()=>list.find(x=>x.id===input.value);
+  const tell=(value,bad=false)=>{status.textContent=value;status.classList.toggle('bulletin-warning',bad);};
+  const close=()=>{
+   active=null;panel.hidden=panel.disabled=true;input.disabled=false;
+   btn('apply').disabled=!selected();
+   btn('new').disabled=false;
+   btn('update').disabled=btn('delete').disabled=false;
+   btn('update').hidden=btn('delete').hidden=!selected()?.editable;
+  };
+  const populate=(id='')=>{
+   list=get().d.campaign_templates||[];
+   input.innerHTML=options([['',t('選擇範本','Select a template')],...list.map(x=>[x.id,x.name+(x.shared?t(' · 共用',' · Shared'):'')])],id);
+   close();
+  };
+  populate();
+  const use=x=>{
+   title.value=x.title;body.value=x.body;
+   close();tell(t('已套用標題與內文，收件對象不變。','Title and message applied. Recipients are unchanged.'));
+  };
+  const intents={
+   new:[t('儲存目前的標題與內文，不含收件對象。','Save the current title and message without recipients.'),t('確認儲存','Save template')],
+   update:[t('用目前的標題與內文更新所選範本。','Update the selected template with the current title and message.'),t('確認更新','Confirm update')],
+   apply:[t('套用後會取代目前的標題與內文。','This replaces the current title and message.'),t('確認取代','Confirm replacement')],
+   delete:[t('刪除後無法復原。已儲存的草稿及寄信紀錄會保留。','Deletion is permanent. Drafts and sent messages are retained.'),t('確認刪除','Confirm deletion')]
+  };
+  function begin(kind){
+   const x=selected(),save=kind==='update'||kind==='new';
+   if(kind!=='new'&&!x||busy||active)return;
+   if(kind==='apply'&&!title.value.trim()&&!body.value.trim()){use(x);return;}
+   if(save&&(!title.value.trim()||!body.value.trim())){
+    tell(t('請先填寫標題與內文。','Enter a title and message first.'),true);
+    (title.value.trim()?body:title).focus();return;
+   }
+   active=kind;tell('');
+   panel.hidden=panel.disabled=false;
+   input.disabled=true;
+   for(const action of Object.keys(intents))btn(action).disabled=true;
+   root.querySelector('[data-template-note]').textContent=intents[kind][0];
+   btn('confirm').textContent=intents[kind][1];btn('confirm').classList.toggle('danger',kind==='delete');
+   root.querySelector('[data-template-fields]').hidden=!save;
+   name.value=kind==='new'?title.value.trim().slice(0,name.maxLength):x.name;
+   if(share)share.checked=kind==='update'&&!!x.shared;
+   if(save){name.focus();name.select();}else btn('cancel').focus();
+  }
+  async function commit(){
+   if(busy||!active)return;
+   const x=selected(),kind=active;
+   if(kind==='apply'){use(x);return;}
+   const remove=kind==='delete';
+   if(!remove&&(!name.value.trim()||!title.value.trim()||!body.value.trim())){
+    tell(t('請填寫範本名稱、標題與內文。','Enter the template name, title and message.'),true);return;
+   }
+   busy=true;panel.disabled=true;tell('');
+   try{
+    editable();
+    const value=remove?ref(x):{...(kind==='new'?{}:ref(x)),name:name.value.trim(),title:title.value.trim(),body:body.value.trim(),shared:!!share?.checked};
+    const result=await run(remove?'delete_campaign_template':'save_campaign_template',value);
+    await refresh();populate(remove?'':result.id);
+    tell(remove?t('範本已刪除。','Template deleted.'):t('範本已儲存。','Template saved.'));
+   }catch(e){
+    panel.disabled=false;
+    if(e.message==='stale_request'){await refresh().catch(()=>{});populate();}
+    tell(err(e),true);
+   }finally{busy=false;}
+  }
+  input.onchange=()=>{close();tell('');};
+  for(const kind of Object.keys(intents))btn(kind).onclick=()=>begin(kind);
+  btn('cancel').onclick=()=>{close();tell('');};
+  btn('confirm').onclick=commit;
+  name.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();commit();}};
+  form.addEventListener('submit',e=>{
+   if(!active&&!busy)return;
+   e.preventDefault();e.stopImmediatePropagation();
+   tell(t('請先確認或取消範本操作。','Confirm or cancel the template action first.'),true);
+   root.scrollIntoView({block:'nearest'});
+  },true);
+ }
+ function compose(row={},quick=false){
   editable();
   const {t,esc,modal,run,refresh}=get();
   let draft=row.id?ref(row):{},intent='preview';
+  if((quick||row.targets?.instrument_ids?.length)&&!supportsLevels(get().d.campaign_groups))throw Error('stale_request');
   const method=modes(t).map(([key,title])=>'<label><input type="radio" name="mode" value="'+key+'"'+((row.mode||'board')===key?' checked':'')+'><span>'+title+'</span></label>').join('');
-  modal(row.id?t('編輯草稿','Edit draft'):t('新增公告','New announcement'),
-   '<div class="bulletin-form"><fieldset class="bulletin-modes"><legend>'+t('發布方式','Channels')+'</legend>'+method+'</fieldset>'+
-   contents(row,true)+boardFields(row)+audience(row)+'</div>',async f=>{
+  const channel=quick?'<input type="hidden" name="mode" value="mail">':'<fieldset class="bulletin-modes"><legend>'+t('發布方式','Channels')+'</legend>'+method+'</fieldset>';
+  modal(quick?t('群組發信','Group email'):row.id?t('編輯草稿','Edit draft'):t('新增公告','New announcement'),
+   '<div class="bulletin-form">'+channel+(quick?audience(row,true):'')+
+   templates()+contents(row,true)+boardFields(row)+(quick?'':audience(row,false))+'</div>',async f=>{
     editable();
-    const mode=f.get('mode'),payload={...draft,mode,...readBody(f,mode!=='mail'),targets:readTargets(f)};
+    const mode=f.get('mode'),payload={...draft,mode,...readBody(f,mode!=='mail'),targets:readTargets(f,form)};
+    if(quick&&!payload.targets.instrument_ids.length)throw Error('campaign_empty');
     const saved=await run('save_campaign',payload);
     draft=ref(saved);
     if(intent==='draft')return;
@@ -212,7 +386,7 @@ export function createBulletinsUI(get){
      // Keep the saved revision even if validation or the network interrupted preview.
      await refresh();
     }
-    if(box.open&&box.contains(form))confirmDraft({...payload,...draft},preview);
+    if(box.open&&box.contains(form))confirmDraft({...payload,...draft},preview,quick);
     return false;
    });
   const {box,form,foot,submit}=footer(t('預覽','Preview'));
@@ -224,12 +398,19 @@ export function createBulletinsUI(get){
    form.querySelector('[data-board-fields]').hidden=m==='mail';
    form.querySelector('[data-subject]').hidden=m==='board';
   };
-  form.addEventListener('change',sync);sync();bindAudience(form,row);
+  form.addEventListener('change',sync);sync();bindAudience(form,row);bindTemplates(form);
   submit.dataset.bulletin='preview';
  }
- function confirmDraft(row,preview){
+ function confirmDraft(row,preview,quick=false){
   editable();if(row.id!==preview.id||row.revision!==preview.revision)throw Error('stale_request');
   const {t,esc,labname,modal,run,refresh}=get(),mail=hasMail(row),board=hasBoard(row);
+  if(restricted(row.targets)){
+   const current=find(row.id);
+   if(!supportsLevels(get().d.campaign_groups)||current.revision!==row.revision||row.targets.instrument_levels.some(x=>{
+    const saved=selectedLevels(current.targets,x.instrument_id);
+    return !saved||saved.length!==x.levels.length||x.levels.some(level=>!saved.includes(level));
+   }))throw Error('campaign_preview_stale');
+  }
   const blocked=mail?ready():'';
   const recipients=preview.recipients||[],invalid=recipients.filter(p=>!p.valid),duplicates=recipients.filter(p=>p.duplicate);
   const person=p=>esc(p.name)+(p.lab_id?' · '+esc(labname(p.lab_id)):'');
@@ -273,7 +454,7 @@ export function createBulletinsUI(get){
   submit.dataset.bulletin='confirm';
   submit.disabled=mail||!preview.total;
   if(form.elements.verified)form.elements.verified.onchange=()=>{submit.disabled=testing||!form.elements.verified.checked;};
-  toolbar(foot,t('返回編輯','Back to edit'),'back',async()=>{compose(stale?find(row.id):row);});
+  toolbar(foot,t('返回編輯','Back to edit'),'back',async()=>{compose(stale?find(row.id):row,quick);});
   if(mail){
    const test=toolbar(foot,t('寄測試信給自己','Send me a test'),'test',async()=>{
     editable();if(stale)throw Error('campaign_preview_stale');testing=true;
@@ -341,6 +522,11 @@ export function createBulletinsUI(get){
   switch(key){
    case 'bulletin-history':history();break;
    case 'campaign-new':compose();break;
+   case 'campaign-group-mail':{
+    const ids=get().d.campaign_groups?.instrument_ids||[];
+    if(!ids.length)throw Error('forbidden');
+    compose({mode:'mail',targets:{instrument_ids:ids.length===1?ids:[]}},true);break;
+   }
    case 'campaign-edit':compose(find(id));break;
    case 'campaign-preview':await previewDraft(id);break;
    case 'campaign-record':record(id);break;
